@@ -13,9 +13,10 @@ type tokenVerifier interface {
 	verify(context.Context, string) error
 }
 
-func routes(v tokenVerifier, c config) http.Handler {
+func routes(v tokenVerifier, c config, store indexerStore) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/status", status)
+	mux.HandleFunc("/indexer/v1/status", status)
+	registerDataRoutes(mux, c.tenants, store)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 	})
@@ -34,7 +35,9 @@ func routes(v tokenVerifier, c config) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		h.ServeHTTP(w, r)
+		if !servePublicReference(w, r) {
+			h.ServeHTTP(w, r)
+		}
 	})
 }
 
@@ -68,7 +71,7 @@ func requireBearer(v tokenVerifier, next http.Handler) http.Handler {
 func status(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
-		writeJSON(w, http.StatusOK, "status", "ok")
+		respondJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	default:
 		w.Header().Set("Allow", "GET, HEAD")
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
@@ -76,12 +79,12 @@ func status(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeError(w http.ResponseWriter, status int, code string) {
-	writeJSON(w, status, "error", code)
+	respondJSON(w, status, map[string]string{"error": code})
 }
 
-func writeJSON(w http.ResponseWriter, status int, key, value string) {
+func respondJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	// A write failure means the client disconnected; there is no response left to send.
-	_ = json.NewEncoder(w).Encode(map[string]string{key: value})
+	_ = json.NewEncoder(w).Encode(value)
 }

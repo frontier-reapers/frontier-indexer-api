@@ -12,6 +12,20 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: docker.io/library/postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+        env:
+          POSTGRES_DB: frontier_indexer_test
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: integration-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U fixture -d frontier_indexer_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,3 +47,5 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
       - run: go mod verify
       - run: just check
+        env:
+          INDEXER_TEST_DATABASE_URL: postgres://fixture:integration-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/frontier_indexer_test?sslmode=disable

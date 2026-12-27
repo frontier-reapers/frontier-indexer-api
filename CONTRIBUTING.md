@@ -16,7 +16,7 @@ On Windows, use the Linux instructions in WSL2. The recipes use POSIX shell tool
 
 ## Go checks
 
-Run `go mod verify` and `just check`, as CI does. The checks enforce `gofmt`, `go vet`, maximum cyclomatic complexity of 10 per function (`gocyclo`, pinned by the Go module), and race-enabled tests with at least 85% aggregate statement coverage. Tests use synthetic tokens and a local TLS issuer; they do not require the VPN, Arsenal credentials, or PostgreSQL.
+Run `go mod verify` and `just check`, as CI does. The checks enforce `gofmt`, `go vet`, maximum cyclomatic complexity of 10 per function (`gocyclo`, pinned by the Go module), and race-enabled tests with at least 85% aggregate statement coverage. Unit tests use synthetic tokens and a local TLS issuer; they do not require the VPN, Arsenal credentials, or PostgreSQL. CI also runs the SQL integration tests against a disposable PostgreSQL 17 database. To run those locally, set `INDEXER_TEST_DATABASE_URL` to a fresh database named `frontier_indexer_test` on `127.0.0.1` with `sslmode=disable`, then run `just check`. The test creates its own `indexer` schema; never point it at an existing Indexer.
 
 ## Secret scanning
 

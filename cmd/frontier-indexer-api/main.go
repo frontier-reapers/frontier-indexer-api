@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const requiredScope = "kills:read"
+const requiredScope = "indexer:read"
 
 func newVerifier(ctx context.Context, c config) (tokenVerifier, error) {
 	switch c.provider {
@@ -34,10 +34,10 @@ func newAuthClient() *http.Client {
 	}
 }
 
-func newServer(c config, v tokenVerifier) *http.Server {
+func newServer(c config, v tokenVerifier, store indexerStore) *http.Server {
 	return &http.Server{
 		Addr:              c.addr,
-		Handler:           routes(v, c),
+		Handler:           routes(v, c, store),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      5 * time.Second,
@@ -62,7 +62,23 @@ func main() {
 	if c.provider == authNone {
 		log.Print("WARNING: AUTH_PROVIDER=none; API access is unauthenticated")
 	}
-	if err := newServer(c, v).ListenAndServe(); err != nil {
-		log.Fatal("API server stopped: check listener configuration and availability")
+	if err := serve(c, v); err != nil {
+		log.Fatal(err)
 	}
+}
+
+func serve(c config, v tokenVerifier) error {
+	var store indexerStore
+	if c.databaseURL != "" {
+		db, err := openPostgres(context.Background(), c.databaseURL)
+		if err != nil {
+			return err
+		}
+		defer db.pool.Close()
+		store = db
+	}
+	if err := newServer(c, v, store).ListenAndServe(); err != nil {
+		return errors.New("API server stopped: check listener configuration and availability")
+	}
+	return nil
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"slices"
 	"testing"
 )
@@ -61,6 +62,29 @@ func TestInvalidAuthSettings(t *testing.T) {
 				t.Fatal("unexpectedly accepted invalid configuration")
 			}
 		})
+	}
+}
+
+func TestInvalidVerifierProvider(t *testing.T) {
+	if _, err := newVerifier(t.Context(), config{provider: "unexpected"}); err == nil {
+		t.Fatal("unrecognized verifier accepted")
+	}
+	if _, err := newVerifier(t.Context(), config{provider: authJWT, jwksURL: "%"}); err == nil {
+		t.Fatal("JWT verifier accepted an invalid key URL")
+	}
+}
+
+func TestServeRejectsUnavailableListener(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := serve(config{addr: listener.Addr().String(), provider: authNone}, nil); err == nil {
+		t.Fatal("listener conflict not reported")
+	}
+	if err := serve(config{databaseURL: "postgres://fixture@127.0.0.1/test?sslmode=invalid"}, nil); err == nil {
+		t.Fatal("invalid database configuration did not block startup")
 	}
 }
 

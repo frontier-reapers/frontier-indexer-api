@@ -13,4 +13,4 @@ This repository is public. Keep credentials, private endpoints, operator-specifi
 
 ## Working with live data
 
-Use the authorized read-only role only when live verification is needed. Use explicit read-only transactions, short statement and lock timeouts, and bounded indexed queries. Prefer TimescaleDB chunk estimates to scanning entire event hypertables for exploratory counts. Verify schema and plans rather than treating this snapshot as a contract. Report aggregate findings and label exact counts, estimates, and observation times.
+Use the authorized read-only role only when live verification is needed. Use explicit read-only transactions, short statement and lock timeouts, and bounded indexed queries. Prefer TimescaleDB chunk estimates to scanning entire event hypertables for exploratory counts. Verify schema and plans rather than treating this snapshot as a contract.

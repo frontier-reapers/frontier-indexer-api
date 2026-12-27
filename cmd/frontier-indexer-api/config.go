@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -17,6 +18,8 @@ type config struct {
 	addr, provider, audience, issuer, jwksURL string
 	endpoint, clientID, clientSecret          string
 	origins                                   []string
+	databaseURL                               string
+	tenants                                   map[string]struct{}
 }
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -44,7 +47,33 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if err := c.validateAuth(); err != nil {
 		return config{}, err
 	}
+	c.databaseURL = getenv("INDEXER_DATABASE_URL")
+	c.tenants, err = indexerTenants(c.databaseURL, getenv("INDEXER_TENANTS"))
+	if err != nil {
+		return config{}, err
+	}
 	return c, nil
+}
+
+var tenantSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+
+func indexerTenants(dsn, setting string) (map[string]struct{}, error) {
+	if dsn == "" && setting == "" {
+		return nil, nil // Status and docs remain available without a database.
+	}
+	u, err := url.Parse(dsn)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Fragment != "" {
+		return nil, errors.New("INDEXER_DATABASE_URL must be a PostgreSQL connection URL")
+	}
+	tenants := make(map[string]struct{})
+	for _, part := range strings.Split(setting, ",") {
+		name := strings.TrimSpace(part)
+		if !tenantSlug.MatchString(name) {
+			return nil, errors.New("INDEXER_TENANTS must list one or more lowercase tenant slugs")
+		}
+		tenants[name] = struct{}{}
+	}
+	return tenants, nil
 }
 
 func (c config) validateAuth() error {
