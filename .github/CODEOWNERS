@@ -1,0 +1,8 @@
+# Repository automation and policy, including this file and Dependabot.
+/.github/ @Scetrov @Alexmcorps @EFMesic
+/.pre-commit-config.yaml @Scetrov @Alexmcorps @EFMesic
+/SECURITY.md @Scetrov @Alexmcorps @EFMesic
+/AGENTS.md @Scetrov @Alexmcorps @EFMesic
+/CONTRIBUTING.md @Scetrov @Alexmcorps @EFMesic
+/CODE_OF_CONDUCT.md @Scetrov @Alexmcorps @EFMesic
+/LICENSE @Scetrov @Alexmcorps @EFMesic
