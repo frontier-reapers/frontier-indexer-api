@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest an improvement to the API or documentation.
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Use synthetic or redacted examples.
+  - type: textarea
+    id: need
+    attributes:
+      label: What problem are you trying to solve?
+      description: Explain who is affected and what they need to do.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What outcome would help?
+      description: Describe the proposed behaviour and any alternatives or constraints.
+    validations:
+      required: true

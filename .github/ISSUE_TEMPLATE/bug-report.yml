@@ -1,0 +1,20 @@
+name: Bug report
+description: Report a reproducible problem, including accessibility barriers.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove credentials, private endpoints, and private data.
+        Report vulnerabilities using the [security policy](https://github.com/frontier-reapers/frontier-indexer-api/blob/main/SECURITY.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the problem, what you expected, and how to reproduce it safely.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the affected revision or page and, if relevant, browser, OS, or assistive technology.
