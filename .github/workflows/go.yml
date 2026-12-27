@@ -1,0 +1,35 @@
+name: Go checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+      - name: Install Just 1.60.0
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/just-1.60.0.tar.gz"
+          bin="$RUNNER_TEMP/just-bin"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/casey/just/releases/download/1.60.0/just-1.60.0-x86_64-unknown-linux-musl.tar.gz \
+            --output "$archive"
+          echo "c8f0c3c43a4ad4061857a491dce23427f2828f24cff2ebb6dd8d8024ba79a131  $archive" | sha256sum --check
+          mkdir -p "$bin"
+          tar -xzf "$archive" -C "$bin" just
+          echo "$bin" >> "$GITHUB_PATH"
+      - run: go mod verify
+      - run: just check
