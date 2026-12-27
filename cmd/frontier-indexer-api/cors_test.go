@@ -10,7 +10,7 @@ import (
 func TestBrowserCORS(t *testing.T) {
 	const approved = "https://app.example.invalid"
 	c := config{provider: authJWT, origins: []string{approved}}
-	handler := newServer(c, nil).Handler
+	handler := newServer(c, nil, nil).Handler
 	for _, tt := range []struct {
 		name, method, origin, requestMethod, requestHeaders, allow string
 		status                                                     int
@@ -24,7 +24,7 @@ func TestBrowserCORS(t *testing.T) {
 		{"unlisted actual origin", "GET", "https://other.example.invalid", "", "", "", 401},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := httptest.NewRequest(tt.method, "/v1/status", nil)
+			r := httptest.NewRequest(tt.method, "/indexer/v1/status", nil)
 			r.Header.Set("Origin", tt.origin)
 			if tt.requestMethod != "" {
 				r.Header.Set("Access-Control-Request-Method", tt.requestMethod)
@@ -56,9 +56,9 @@ func TestNoneMode(t *testing.T) {
 	if err != nil || v != nil {
 		t.Fatalf("none should not instantiate a verifier: %v", err)
 	}
-	r := httptest.NewRequest(http.MethodGet, "/v1/status", nil)
+	r := httptest.NewRequest(http.MethodGet, "/indexer/v1/status", nil)
 	w := httptest.NewRecorder()
-	newServer(c, v).Handler.ServeHTTP(w, r)
+	newServer(c, v, nil).Handler.ServeHTTP(w, r)
 	if w.Code != http.StatusOK || w.Header().Get("WWW-Authenticate") != "" {
 		t.Fatalf("none mode did not allow anonymous access: %d", w.Code)
 	}

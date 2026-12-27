@@ -38,7 +38,7 @@ func TestJWTAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := newServer(c, v).Handler
+	app := newServer(c, v, nil).Handler
 
 	for _, tt := range []struct {
 		name string
@@ -56,14 +56,15 @@ func TestJWTAccess(t *testing.T) {
 		{"expired", claim("exp", time.Now().Add(-time.Minute).Unix()), key, 401},
 		{"not yet valid", claim("nbf", time.Now().Add(time.Minute).Unix()), key, 401},
 		{"scope missing", claim("scope", nil), key, 403},
-		{"scope not a substring", claim("scope", "kills:reader"), key, 403},
+		{"legacy scope not accepted", claim("scope", "kills:read"), key, 403},
+		{"scope not a substring", claim("scope", "indexer:reader"), key, 403},
 		{"missing key ID", func(t *jwt.Token) { delete(t.Header, "kid") }, key, 401},
 		{"unknown key ID with header URL", func(t *jwt.Token) { t.Header["kid"], t.Header["jku"] = "unknown", issuer.URL+"/other" }, key, 401},
 		{"unrecognized critical header", func(t *jwt.Token) { t.Header["crit"] = []string{"example"} }, key, 401},
 		{"wrong algorithm", func(t *jwt.Token) { t.Method, t.Header["alg"] = jwt.SigningMethodHS256, "HS256" }, []byte("fixture-secret"), 401},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := httptest.NewRequest("GET", "/v1/status", nil)
+			r := httptest.NewRequest("GET", "/indexer/v1/status", nil)
 			r.Header.Set("Authorization", "Bearer "+signedFixture(t, tt.key, tt.edit))
 			r.Header.Set("Origin", browserOrigin)
 			w := httptest.NewRecorder()

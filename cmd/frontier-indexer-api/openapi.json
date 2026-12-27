@@ -1,0 +1,146 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Frontier Indexer API",
+    "version": "1.0.0",
+    "description": "Read-only Frontier data for Reapers Arsenal. Use an Indexer access token with the indexer:read scope. Tenant names must be enabled on the server; data is never combined across tenants. GET endpoints also support HEAD."
+  },
+  "servers": [{"url": "/"}],
+  "security": [{"bearerAuth": []}],
+  "paths": {
+    "/indexer/v1/status": {
+      "get": {
+        "operationId": "getStatus",
+        "summary": "Check API authentication",
+        "description": "Does not check database connectivity or indexer freshness.",
+        "responses": {
+          "200": {"$ref": "#/components/responses/Status"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/characters": {
+      "get": {
+        "operationId": "listCharacters",
+        "summary": "List indexed characters",
+        "description": "Ordered by character ID as a string, with a stable tie-breaker. Names reflect current indexed metadata and may be null. Wallet addresses are not included.",
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Limit"}, {"$ref": "#/components/parameters/Cursor"}],
+        "responses": {
+          "200": {"description": "Character page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CharacterPage"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/UnknownTenant"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/kills": {
+      "get": {
+        "operationId": "listKills",
+        "summary": "List indexed killmails",
+        "description": "Newest first, then by Sui object ID descending. Paginate through retained history. Participant names reflect current character metadata and may be null, including for non-character entities.",
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Limit"}, {"$ref": "#/components/parameters/Cursor"}],
+        "responses": {
+          "200": {"description": "Killmail page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/KillPage"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/UnknownTenant"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/kills/by-solarsystem": {
+      "get": {
+        "operationId": "countKillsBySolarSystem",
+        "summary": "Count unique kills by solar system",
+        "description": "Counts each tenant kill ID once in the requested window. When duplicate records occur in a window, use the newest record with Sui object ID descending as a tie-breaker. Results are sorted by count descending, then system ID as a string. Systems with no kills are omitted. Timestamps accept up to microsecond precision. The window must be positive and no longer than 31 days.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"name": "from", "in": "query", "description": "Inclusive RFC 3339 timestamp. Defaults to seven days before to.", "schema": {"type": "string", "format": "date-time"}},
+          {"name": "to", "in": "query", "description": "Exclusive RFC 3339 timestamp. Defaults to the current time.", "schema": {"type": "string", "format": "date-time"}}
+        ],
+        "responses": {
+          "200": {"description": "Counts and the effective UTC window", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SystemCounts"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/UnknownTenant"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"bearerAuth": {"type": "http", "scheme": "bearer", "description": "Indexer access token with indexer:read. Paste the access token, not an Arsenal session, refresh token or ID token."}},
+    "parameters": {
+      "Tenant": {"name": "tenant", "in": "path", "required": true, "description": "A tenant enabled by the API operator.", "schema": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$"}},
+      "Limit": {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50, "minimum": 1, "maximum": 100}},
+      "Cursor": {"name": "cursor", "in": "query", "description": "The opaque nextCursor from a previous page of this route and tenant.", "schema": {"type": "string"}}
+    },
+    "responses": {
+      "Status": {"description": "API available", "content": {"application/json": {"schema": {"type": "object", "required": ["status"], "properties": {"status": {"const": "ok"}}}}}},
+      "BadQuery": {"description": "Invalid filter, parameter, or cursor", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "Unauthorized": {"description": "Missing or invalid Bearer access token", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "Forbidden": {"description": "Access token lacks indexer:read", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "UnknownTenant": {"description": "Tenant not enabled", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "Unavailable": {"description": "Indexer database or token verification unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+    },
+    "schemas": {
+      "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}},
+      "Character": {
+        "type": "object", "required": ["id", "name", "tribeId"],
+        "properties": {
+          "id": {"type": "string", "description": "Tenant-scoped character item ID."},
+          "name": {"type": ["string", "null"]},
+          "tribeId": {"type": "string"}
+        }
+      },
+      "CharacterPage": {
+        "type": "object", "required": ["items", "nextCursor"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/Character"}},
+          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."}
+        }
+      },
+      "Kill": {
+        "type": "object", "required": ["id", "killId", "occurredAt", "solarSystemId", "lossType", "killerId", "victimId", "killerName", "victimName"],
+        "properties": {
+          "id": {"type": "string", "description": "Sui killmail object ID."},
+          "killId": {"type": "string", "description": "Tenant-scoped killmail ID used to deduplicate counts."},
+          "occurredAt": {"type": "string", "format": "date-time"},
+          "solarSystemId": {"type": "string"},
+          "lossType": {"type": "string", "description": "The indexed loss type, currently SHIP or STRUCTURE."},
+          "killerId": {"type": "string"},
+          "victimId": {"type": "string"},
+          "killerName": {"type": ["string", "null"]},
+          "victimName": {"type": ["string", "null"]}
+        }
+      },
+      "KillPage": {
+        "type": "object", "required": ["items", "nextCursor"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/Kill"}},
+          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."}
+        }
+      },
+      "SystemCounts": {
+        "type": "object", "required": ["from", "to", "items"],
+        "properties": {
+          "from": {"type": "string", "format": "date-time"},
+          "to": {"type": "string", "format": "date-time"},
+          "items": {
+            "type": "array",
+            "items": {"type": "object", "required": ["solarSystemId", "killCount"], "properties": {
+              "solarSystemId": {"type": "string"},
+              "killCount": {"type": "integer", "format": "int64", "minimum": 1}
+            }}
+          }
+        }
+      }
+    }
+  }
+}

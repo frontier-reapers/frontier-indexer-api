@@ -16,33 +16,34 @@ func TestAuthenticatedRouter(t *testing.T) {
 		return fmt.Sprintf(`{"active":true,"aud":%s,"exp":%d,"scope":%q}`, aud, exp, scope)
 	}
 	const header = "Bearer fixture-token"
-	ok := active(fmt.Sprintf("%q", audience), "profile kills:read", expiry)
+	ok := active(fmt.Sprintf("%q", audience), "profile "+requiredScope, expiry)
 	for _, tt := range []struct {
 		name, method, path, auth, reply, challenge, response string
 		status, issuerStatus                                 int
 		calls                                                int
 	}{
-		{"no token", "GET", "/v1/status", "", "", "Bearer", "unauthorized", 401, 0, 0},
-		{"malformed token", "GET", "/v1/status", "Bearer foo,bar", "", "Bearer", "unauthorized", 401, 0, 0},
-		{"wrong scheme", "GET", "/v1/status", "Basic fixture-token", "", "Bearer", "unauthorized", 401, 0, 0},
-		{"oversized token", "GET", "/v1/status", "Bearer " + strings.Repeat("x", 8192), "", "Bearer", "unauthorized", 401, 0, 0},
+		{"no token", "GET", "/indexer/v1/status", "", "", "Bearer", "unauthorized", 401, 0, 0},
+		{"malformed token", "GET", "/indexer/v1/status", "Bearer foo,bar", "", "Bearer", "unauthorized", 401, 0, 0},
+		{"wrong scheme", "GET", "/indexer/v1/status", "Basic fixture-token", "", "Bearer", "unauthorized", 401, 0, 0},
+		{"oversized token", "GET", "/indexer/v1/status", "Bearer " + strings.Repeat("x", 8192), "", "Bearer", "unauthorized", 401, 0, 0},
 		{"unknown path without auth", "GET", "/nope", "", "", "Bearer", "unauthorized", 401, 0, 0},
-		{"preflight without auth", "OPTIONS", "/v1/status", "", "", "Bearer", "unauthorized", 401, 0, 0},
-		{"active", "GET", "/v1/status", "bEaReR  fixture-token", ok, "", "ok", 200, 200, 1},
-		{"active audience array", "GET", "/v1/status", header, active(fmt.Sprintf(`["https://another.example.invalid",%q]`, audience), "kills:read", expiry), "", "ok", 200, 200, 1},
-		{"HEAD", "HEAD", "/v1/status", header, ok, "", "", 200, 200, 1},
+		{"preflight without auth", "OPTIONS", "/indexer/v1/status", "", "", "Bearer", "unauthorized", 401, 0, 0},
+		{"active", "GET", "/indexer/v1/status", "bEaReR  fixture-token", ok, "", "ok", 200, 200, 1},
+		{"active audience array", "GET", "/indexer/v1/status", header, active(fmt.Sprintf(`["https://another.example.invalid",%q]`, audience), requiredScope, expiry), "", "ok", 200, 200, 1},
+		{"HEAD", "HEAD", "/indexer/v1/status", header, ok, "", "", 200, 200, 1},
 		{"unknown path after auth", "GET", "/nope", header, ok, "", "not_found", 404, 200, 1},
-		{"wrong method", "POST", "/v1/status", header, ok, "", "method_not_allowed", 405, 200, 1},
-		{"inactive", "GET", "/v1/status", header, `{"active":false}`, `Bearer error="invalid_token"`, "invalid_token", 401, 200, 1},
-		{"other audience", "GET", "/v1/status", header, active(`"https://other.example.invalid"`, "kills:read", expiry), `Bearer error="invalid_token"`, "invalid_token", 401, 200, 1},
-		{"absent audience", "GET", "/v1/status", header, fmt.Sprintf(`{"active":true,"exp":%d,"scope":"kills:read"}`, expiry), `Bearer error="invalid_token"`, "invalid_token", 401, 200, 1},
-		{"expired", "GET", "/v1/status", header, active(fmt.Sprintf("%q", audience), "kills:read", expiry-7200), `Bearer error="invalid_token"`, "invalid_token", 401, 200, 1},
-		{"wrong scope", "GET", "/v1/status", header, active(fmt.Sprintf("%q", audience), "kills:reader", expiry), `Bearer error="insufficient_scope", scope="kills:read"`, "insufficient_scope", 403, 200, 1},
-		{"malformed reply", "GET", "/v1/status", header, ok + "{}", "", "auth_unavailable", 503, 200, 1},
-		{"oversized reply", "GET", "/v1/status", header, ok + strings.Repeat(" ", maxReplyBytes), "", "auth_unavailable", 503, 200, 1},
-		{"missing active", "GET", "/v1/status", header, `{}`, "", "auth_unavailable", 503, 200, 1},
-		{"issuer rejects client", "GET", "/v1/status", header, "private issuer text", "", "auth_unavailable", 503, 401, 1},
-		{"redirect", "GET", "/v1/status", header, "", "", "auth_unavailable", 503, 307, 1},
+		{"legacy status removed", "GET", "/v1/status", header, ok, "", "not_found", 404, 200, 1},
+		{"wrong method", "POST", "/indexer/v1/status", header, ok, "", "method_not_allowed", 405, 200, 1},
+		{"inactive", "GET", "/indexer/v1/status", header, `{"active":false}`, `Bearer error="invalid_token"`, "invalid_token", 401, 200, 1},
+		{"other audience", "GET", "/indexer/v1/status", header, active(`"https://other.example.invalid"`, requiredScope, expiry), `Bearer error="invalid_token"`, "invalid_token", 401, 200, 1},
+		{"absent audience", "GET", "/indexer/v1/status", header, fmt.Sprintf(`{"active":true,"exp":%d,"scope":"indexer:read"}`, expiry), `Bearer error="invalid_token"`, "invalid_token", 401, 200, 1},
+		{"expired", "GET", "/indexer/v1/status", header, active(fmt.Sprintf("%q", audience), requiredScope, expiry-7200), `Bearer error="invalid_token"`, "invalid_token", 401, 200, 1},
+		{"wrong scope", "GET", "/indexer/v1/status", header, active(fmt.Sprintf("%q", audience), "indexer:reader", expiry), `Bearer error="insufficient_scope", scope="indexer:read"`, "insufficient_scope", 403, 200, 1},
+		{"malformed reply", "GET", "/indexer/v1/status", header, ok + "{}", "", "auth_unavailable", 503, 200, 1},
+		{"oversized reply", "GET", "/indexer/v1/status", header, ok + strings.Repeat(" ", maxReplyBytes), "", "auth_unavailable", 503, 200, 1},
+		{"missing active", "GET", "/indexer/v1/status", header, `{}`, "", "auth_unavailable", 503, 200, 1},
+		{"issuer rejects client", "GET", "/indexer/v1/status", header, "private issuer text", "", "auth_unavailable", 503, 401, 1},
+		{"redirect", "GET", "/indexer/v1/status", header, "", "", "auth_unavailable", 503, 307, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := make(chan struct{}, 2)
@@ -71,7 +72,7 @@ func TestAuthenticatedRouter(t *testing.T) {
 				r.Header.Set("Authorization", tt.auth)
 			}
 			w := httptest.NewRecorder()
-			routes(v, c).ServeHTTP(w, r)
+			routes(v, c, nil).ServeHTTP(w, r)
 
 			if w.Code != tt.status || len(calls) != tt.calls {
 				t.Errorf("status/calls: (%d,%d), want (%d,%d)", w.Code, len(calls), tt.status, tt.calls)
@@ -120,7 +121,7 @@ func TestDuplicateAuthorizationRejected(t *testing.T) {
 
 func TestOptionsStarRequiresAuthorization(t *testing.T) {
 	s := httptest.NewUnstartedServer(nil)
-	s.Config = newServer(config{}, nil)
+	s.Config = newServer(config{}, nil, nil)
 	s.Start()
 	defer s.Close()
 
@@ -147,8 +148,8 @@ func TestTransportFailureIsUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := newServer(c, v)
-	r := httptest.NewRequest("GET", "/v1/status", nil)
+	app := newServer(c, v, nil)
+	r := httptest.NewRequest("GET", "/indexer/v1/status", nil)
 	r.Header.Set("Authorization", "Bearer fixture-token")
 	w := httptest.NewRecorder()
 	app.Handler.ServeHTTP(w, r)
