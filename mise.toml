@@ -1,0 +1,10 @@
+[tools]
+# Match the Go toolchain and Just versions used in CI.
+go = "1.27.5"
+"aqua:casey/just" = "1.60.0"
+
+[env]
+GOTOOLCHAIN = "local"
+
+[settings]
+lockfile = true

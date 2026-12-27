@@ -6,7 +6,7 @@ This repository is public. Keep credentials, private endpoints, operator-specifi
 
 ## What we know about the indexer
 
-- This is the API repository, not the upstream Frontier Indexer. No API, schema migrations, deployment automation, or public database access exists here yet.
+- This is the API repository, not the upstream Frontier Indexer. The Go scaffold does not connect to PostgreSQL or expose public database access. See [kill-data findings](docs/kill-data.md) before implementing kill queries.
 - An authorized read-only role was verified against a live PostgreSQL 17 / TimescaleDB deployment on 2026-12-27. It could select from all 99 tables in the `indexer` schema and had no table-level write grants there. Treat this as a dated observation, not a guarantee about future permissions or schema.
 - `indexer.watermarks` held 78 pipeline watermarks. All advanced together during the sample; the newest indexed checkpoint was about one second old. Watermark age is not verified lag against the network head.
 - `entities`, `power_grids`, and `creation_layout_modules` held about 6.2k, 4.3k, and 123k rows respectively at sampling time. Power-draw and module power-spec changes dominated stored event history (about 12.3M and 10.7M rows by chunk statistics). These are historical totals, not event rates.
