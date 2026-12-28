@@ -13,10 +13,10 @@ type tokenVerifier interface {
 	verify(context.Context, string) error
 }
 
-func routes(v tokenVerifier, c config, store indexerStore) http.Handler {
+func routes(v tokenVerifier, c config, store indexerStore, cache *killCache) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/indexer/v1/status", status)
-	registerDataRoutes(mux, c.tenants, store)
+	registerDataRoutes(mux, c.tenants, store, cache)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 	})

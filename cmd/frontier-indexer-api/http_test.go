@@ -72,7 +72,7 @@ func TestAuthenticatedRouter(t *testing.T) {
 				r.Header.Set("Authorization", tt.auth)
 			}
 			w := httptest.NewRecorder()
-			routes(v, c, nil).ServeHTTP(w, r)
+			routes(v, c, nil, nil).ServeHTTP(w, r)
 
 			if w.Code != tt.status || len(calls) != tt.calls {
 				t.Errorf("status/calls: (%d,%d), want (%d,%d)", w.Code, len(calls), tt.status, tt.calls)
@@ -121,7 +121,7 @@ func TestDuplicateAuthorizationRejected(t *testing.T) {
 
 func TestOptionsStarRequiresAuthorization(t *testing.T) {
 	s := httptest.NewUnstartedServer(nil)
-	s.Config = newServer(config{}, nil, nil)
+	s.Config = newServer(config{}, nil, nil, nil)
 	s.Start()
 	defer s.Close()
 
@@ -148,7 +148,7 @@ func TestTransportFailureIsUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := newServer(c, v, nil)
+	app := newServer(c, v, nil, nil)
 	r := httptest.NewRequest("GET", "/indexer/v1/status", nil)
 	r.Header.Set("Authorization", "Bearer fixture-token")
 	w := httptest.NewRecorder()

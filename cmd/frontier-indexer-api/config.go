@@ -18,7 +18,7 @@ type config struct {
 	addr, provider, audience, issuer, jwksURL string
 	endpoint, clientID, clientSecret          string
 	origins                                   []string
-	databaseURL                               string
+	databaseURL, killCacheSocket              string
 	tenants                                   map[string]struct{}
 }
 
@@ -51,6 +51,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 	c.tenants, err = indexerTenants(c.databaseURL, getenv("INDEXER_TENANTS"))
 	if err != nil {
 		return config{}, err
+	}
+	c.killCacheSocket = getenv("KILL_CACHE_SOCKET")
+	if c.killCacheSocket != "" && (!strings.HasPrefix(c.killCacheSocket, "/") || c.databaseURL == "") {
+		return config{}, errors.New("KILL_CACHE_SOCKET requires an absolute Unix socket path and an indexer database")
 	}
 	return c, nil
 }
