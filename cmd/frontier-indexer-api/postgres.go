@@ -49,7 +49,7 @@ func queryRows[T any](ctx context.Context, db *postgresStore, statement string, 
 }
 
 func (db *postgresStore) characters(ctx context.Context, tenant string, q pageQuery) ([]character, error) {
-	return queryRows[character](ctx, db, charactersSQL, tenant, q.after.ItemID, q.after.ID, q.limit+1)
+	return queryRows[character](ctx, db, charactersSQL, tenant, q.after.ItemID, q.after.ID, q.limit+1, q.filter)
 }
 
 func (db *postgresStore) kills(ctx context.Context, tenant string, q pageQuery) ([]kill, error) {
@@ -58,7 +58,7 @@ func (db *postgresStore) kills(ctx context.Context, tenant string, q pageQuery) 
 		t := time.UnixMicro(q.after.At).UTC()
 		at = &t
 	}
-	items, err := queryRows[kill](ctx, db, killsSQL, tenant, at, q.after.ID, q.limit+1)
+	items, err := queryRows[kill](ctx, db, killsSQL, tenant, at, q.after.ID, q.limit+1, q.filter)
 	for i := range items {
 		items[i].OccurredAt = items[i].OccurredAt.UTC()
 	}
@@ -75,6 +75,7 @@ FROM indexer.character_identities AS c
 JOIN indexer.entities AS e ON e.id = c.entity_id
 LEFT JOIN indexer.entity_metadata AS m ON m.entity_id = e.id
 WHERE e.tenant = $1 AND ($2::varchar = '' OR (e.item_id, e.id) > ($2::varchar, $3::varchar))
+  AND ($5::text = '' OR e.item_id = $5 OR strpos(lower(m.name), lower($5)) > 0)
 ORDER BY e.item_id, e.id
 LIMIT $4`
 
@@ -83,6 +84,7 @@ WITH page AS MATERIALIZED (
     SELECT id, kill_id, occurred_at, solar_system_id, loss_type, killer_id, victim_id
     FROM indexer.killmails
     WHERE tenant = $1 AND ($2::timestamptz IS NULL OR (occurred_at, id) < ($2::timestamptz, $3::varchar))
+      AND ($5::varchar = '' OR solar_system_id = $5)
     ORDER BY occurred_at DESC, id DESC
     LIMIT $4
 ), participants AS (

@@ -6,7 +6,10 @@ import (
 	"errors"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 var errQuery = errors.New("invalid query")
@@ -19,13 +22,15 @@ const (
 )
 
 type pageQuery struct {
-	limit int
-	after cursor
+	limit  int
+	after  cursor
+	filter string
 }
 
 type cursor struct {
 	Tenant string `json:"tenant"`
 	Kind   string `json:"kind"`
+	Filter string `json:"filter,omitempty"`
 	ID     string `json:"id"`
 	ItemID string `json:"itemId,omitempty"`
 	At     int64  `json:"at,omitempty"` // Unix microseconds, matching PostgreSQL timestamptz precision.
@@ -37,29 +42,52 @@ func (c cursor) encode() string {
 }
 
 func parsePage(raw, tenant, kind string) (pageQuery, error) {
-	values, err := readQuery(raw, "limit", "cursor")
+	key := "solarSystemId"
+	if kind == "characters" {
+		key = "q"
+	}
+	values, err := readQuery(raw, "limit", "cursor", key)
 	if err != nil {
 		return pageQuery{}, err
 	}
-	q := pageQuery{limit: defaultLimit}
-	if rawLimit := values.Get("limit"); rawLimit != "" {
-		q.limit, err = strconv.Atoi(rawLimit)
-		if err != nil || q.limit < 1 || q.limit > maxLimit {
-			return pageQuery{}, errQuery
-		}
+	limit, err := parsePageLimit(values.Get("limit"))
+	if err != nil {
+		return pageQuery{}, err
+	}
+	q := pageQuery{limit: limit, filter: strings.TrimSpace(values.Get(key))}
+	if values.Has(key) && !validFilter(key, q.filter) {
+		return pageQuery{}, errQuery
 	}
 	if value := values.Get("cursor"); value != "" {
 		q.after, err = decodeCursor(value, tenant, kind)
-		if err != nil {
-			return pageQuery{}, err
+		if err != nil || q.after.Filter != q.filter {
+			return pageQuery{}, errQuery
 		}
 	}
 	return q, nil
 }
 
+func parsePageLimit(raw string) (int, error) {
+	if raw == "" {
+		return defaultLimit, nil
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil || limit < 1 || limit > maxLimit {
+		return 0, errQuery
+	}
+	return limit, nil
+}
+
+func validFilter(key, value string) bool {
+	if value == "" || len(value) > 80 || !utf8.ValidString(value) || strings.ContainsFunc(value, unicode.IsControl) {
+		return false
+	}
+	return key == "q" || (len(value) <= 20 && !strings.ContainsFunc(value, func(r rune) bool { return r < '0' || r > '9' }))
+}
+
 func decodeCursor(value, tenant, kind string) (cursor, error) {
 	var c cursor
-	if len(value) > 512 {
+	if len(value) > 1024 {
 		return c, errQuery
 	}
 	data, err := base64.RawURLEncoding.Strict().DecodeString(value)

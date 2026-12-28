@@ -70,6 +70,24 @@ func TestCharacterPagination(t *testing.T) {
 	}
 }
 
+func TestCharacterCursorRequiresSameFilter(t *testing.T) {
+	h := routes(nil, testDataConfig(authNone), characterFixture(t), nil)
+	path := tenantRoute + "/characters?limit=1"
+	first := readResult[page[character]](t, callRoute(h, "GET", path+"&q=Pilot", ""))
+	if first.NextCursor == nil {
+		t.Fatal("missing cursor")
+	}
+	for _, tc := range []struct {
+		filter string
+		status int
+	}{{"&q=Pilot", 200}, {"&q=Other", 400}, {"", 400}} {
+		res := callRoute(h, "GET", path+tc.filter+"&cursor="+*first.NextCursor, "")
+		if res.Code != tc.status {
+			t.Errorf("filter %q: got %d, want %d", tc.filter, res.Code, tc.status)
+		}
+	}
+}
+
 func TestKillsPaginationAndOutage(t *testing.T) {
 	occurred := time.Date(2030, 1, 1, 2, 3, 4, 123456000, time.UTC)
 	store := fixtureStore{killsFn: func(_ string, q pageQuery) ([]kill, error) {

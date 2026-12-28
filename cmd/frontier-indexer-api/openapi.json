@@ -26,7 +26,7 @@
         "operationId": "listCharacters",
         "summary": "List indexed characters",
         "description": "Ordered by character ID as a string, with a stable tie-breaker. Names reflect current indexed metadata and may be null. Wallet addresses are not included.",
-        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Limit"}, {"$ref": "#/components/parameters/Cursor"}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Limit"}, {"$ref": "#/components/parameters/Cursor"}, {"name": "q", "in": "query", "description": "Case-insensitive literal name match or exact character ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}}],
         "responses": {
           "200": {"description": "Character page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CharacterPage"}}}},
           "400": {"$ref": "#/components/responses/BadQuery"},
@@ -42,7 +42,7 @@
         "operationId": "listKills",
         "summary": "List indexed killmails",
         "description": "Newest first, then by Sui object ID descending. Paginate through retained history. Participant names reflect current character metadata and may be null, including for non-character entities.",
-        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Limit"}, {"$ref": "#/components/parameters/Cursor"}],
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Limit"}, {"$ref": "#/components/parameters/Cursor"}, {"name": "solarSystemId", "in": "query", "description": "Exact solar system ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}}],
         "responses": {
           "200": {"description": "Killmail page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/KillPage"}}}},
           "400": {"$ref": "#/components/responses/BadQuery"},
@@ -79,7 +79,7 @@
     "parameters": {
       "Tenant": {"name": "tenant", "in": "path", "required": true, "description": "A tenant enabled by the API operator.", "schema": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$"}},
       "Limit": {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50, "minimum": 1, "maximum": 100}},
-      "Cursor": {"name": "cursor", "in": "query", "description": "The opaque nextCursor from a previous page of this route and tenant.", "schema": {"type": "string"}}
+      "Cursor": {"name": "cursor", "in": "query", "description": "The opaque nextCursor from a previous page of this route, tenant, and filter.", "schema": {"type": "string"}}
     },
     "responses": {
       "Status": {"description": "API available", "content": {"application/json": {"schema": {"type": "object", "required": ["status"], "properties": {"status": {"const": "ok"}}}}}},
