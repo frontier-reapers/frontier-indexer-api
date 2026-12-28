@@ -48,6 +48,7 @@ func TestPostgresReadQueries(t *testing.T) {
 	db := setupPostgresFixture(t)
 	t.Run("characters", func(t *testing.T) { assertPostgresCharacters(t, db) })
 	t.Run("kills", func(t *testing.T) { assertPostgresKills(t, db) })
+	t.Run("filtered pages", func(t *testing.T) { assertPostgresFilters(t, db) })
 	t.Run("systems", func(t *testing.T) { assertPostgresSystems(t, db) })
 	t.Run("HTTP payloads", func(t *testing.T) { assertPostgresHTTPPayloads(t, db) })
 	t.Run("read only", func(t *testing.T) {
@@ -117,6 +118,18 @@ func assertNextKillPage(t *testing.T, db *postgresStore, row kill) {
 	next, err := db.kills(t.Context(), "fixture", pageQuery{limit: 1, after: cursor{ID: row.ID, At: row.OccurredAt.UnixMicro()}})
 	if err != nil || len(next) != 2 || next[0].ID != "y" || next[1].ID != "a" {
 		t.Fatalf("unexpected next kill page: %+v, %v", next, err)
+	}
+}
+
+func assertPostgresFilters(t *testing.T, db *postgresStore) {
+	t.Helper()
+	pilots, err := db.characters(t.Context(), "fixture", pageQuery{limit: 1, filter: "PILOT"})
+	if err != nil || len(pilots) != 1 || pilots[0].ID != "10" {
+		t.Fatalf("unexpected filtered characters: %+v, %v", pilots, err)
+	}
+	kills, err := db.kills(t.Context(), "fixture", pageQuery{limit: 1, filter: "300002"})
+	if err != nil || len(kills) != 2 || kills[0].ID != "z" || kills[1].ID != "y" {
+		t.Fatalf("unexpected filtered kills: %+v, %v", kills, err)
 	}
 }
 

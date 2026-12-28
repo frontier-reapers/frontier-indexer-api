@@ -138,7 +138,7 @@ func servePage[T any](w http.ResponseWriter, r *http.Request, tenant, kind strin
 	if len(items) > q.limit {
 		result.Items = items[:q.limit]
 		c := anchor(items[q.limit-1])
-		c.Tenant, c.Kind = tenant, kind
+		c.Tenant, c.Kind, c.Filter = tenant, kind, q.filter
 		encoded := c.encode()
 		result.NextCursor = &encoded
 	}
