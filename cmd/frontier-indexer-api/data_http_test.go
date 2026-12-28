@@ -52,7 +52,7 @@ func characterFixture(t *testing.T) fixtureStore {
 }
 
 func TestCharacterPagination(t *testing.T) {
-	h := routes(nil, testDataConfig(authNone), characterFixture(t))
+	h := routes(nil, testDataConfig(authNone), characterFixture(t), nil)
 	path := tenantRoute + "/characters?limit=1"
 	first := readResult[page[character]](t, callRoute(h, "GET", path, ""))
 	if len(first.Items) != 1 || first.Items[0].ID != "11" || first.NextCursor == nil {
@@ -81,7 +81,7 @@ func TestKillsPaginationAndOutage(t *testing.T) {
 		}
 		return nil, nil
 	}}
-	h := routes(nil, testDataConfig(authNone), store)
+	h := routes(nil, testDataConfig(authNone), store, nil)
 	path := tenantRoute + "/kills?limit=1"
 	first := readResult[page[kill]](t, callRoute(h, "GET", path, ""))
 	if len(first.Items) != 1 || first.Items[0].ID != "b" || first.NextCursor == nil {
@@ -92,7 +92,7 @@ func TestKillsPaginationAndOutage(t *testing.T) {
 		t.Fatalf("unexpected empty result: %s", empty.Body.String())
 	}
 	store.killsFn = func(string, pageQuery) ([]kill, error) { return nil, errors.New("private database error") }
-	failed := callRoute(routes(nil, testDataConfig(authNone), store), "GET", path, "")
+	failed := callRoute(routes(nil, testDataConfig(authNone), store, nil), "GET", path, "")
 	if failed.Code != 503 || failed.Body.String() != "{\"error\":\"indexer_unavailable\"}\n" {
 		t.Fatalf("unexpected database failure response: %d %s", failed.Code, failed.Body.String())
 	}
@@ -105,7 +105,7 @@ func TestSystemsWindow(t *testing.T) {
 		}
 		return []systemCount{{SolarSystemID: "300001", KillCount: 3}}, nil
 	}}
-	h := routes(nil, testDataConfig(authNone), store)
+	h := routes(nil, testDataConfig(authNone), store, nil)
 	path := tenantRoute + "/kills/by-solarsystem"
 	values := url.Values{"from": {"2030-01-01T01:00:00+01:00"}, "to": {"2030-01-02T00:00:00Z"}}
 	result := callRoute(h, "GET", path+"?"+values.Encode(), "")
@@ -113,14 +113,14 @@ func TestSystemsWindow(t *testing.T) {
 		t.Fatalf("unexpected aggregate: %s", result.Body.String())
 	}
 	store.systemsFn = func(string, timeWindow) ([]systemCount, error) { return nil, errors.New("private failure") }
-	if w := callRoute(routes(nil, testDataConfig(authNone), store), "GET", path, ""); w.Code != 503 {
+	if w := callRoute(routes(nil, testDataConfig(authNone), store, nil), "GET", path, ""); w.Code != 503 {
 		t.Fatalf("status = %d, want 503", w.Code)
 	}
 }
 
 func TestDataRoutesProtectTenantAndMethod(t *testing.T) {
 	for _, path := range []string{"/characters", "/kills", "/kills/by-solarsystem"} {
-		h := routes(nil, testDataConfig(authJWT), fixtureStore{})
+		h := routes(nil, testDataConfig(authJWT), fixtureStore{}, nil)
 		if w := callRoute(h, "GET", tenantRoute+path, ""); w.Code != 401 {
 			t.Errorf("unprotected route %s: %d", path, w.Code)
 		}
@@ -136,7 +136,7 @@ func TestDataRoutesProtectTenantAndMethod(t *testing.T) {
 		{"POST", tenantRoute + "/kills", fixtureStore{}, 405},
 		{"HEAD", tenantRoute + "/kills", fixtureStore{killsFn: func(string, pageQuery) ([]kill, error) { return nil, nil }}, 200},
 	} {
-		h := routes(nil, testDataConfig(authNone), tt.store)
+		h := routes(nil, testDataConfig(authNone), tt.store, nil)
 		if w := callRoute(h, tt.method, tt.path, ""); w.Code != tt.status {
 			t.Errorf("%s %s = %d, want %d", tt.method, tt.path, w.Code, tt.status)
 		}
@@ -144,7 +144,7 @@ func TestDataRoutesProtectTenantAndMethod(t *testing.T) {
 }
 
 func TestRejectBadQueriesBeforeReadingData(t *testing.T) {
-	h := routes(nil, testDataConfig(authNone), fixtureStore{})
+	h := routes(nil, testDataConfig(authNone), fixtureStore{}, nil)
 	for _, part := range []string{
 		"/characters?limit=0", "/characters?limit=101", "/characters?limit=x", "/characters?limit=1&limit=2",
 		"/characters?limit=", "/characters?offset=1", "/characters?cursor=%ZZ", "/characters?cursor=!!!",

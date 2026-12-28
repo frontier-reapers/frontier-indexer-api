@@ -9,7 +9,7 @@ import (
 // This exercises HTTP serialization, routing, pagination and SQL together.
 func assertPostgresHTTPPayloads(t *testing.T, db *postgresStore) {
 	t.Helper()
-	h := routes(nil, testDataConfig(authNone), db)
+	h := routes(nil, testDataConfig(authNone), db, nil)
 	t.Run("characters", func(t *testing.T) { assertHTTPCharacters(t, h) })
 	t.Run("kills", func(t *testing.T) { assertHTTPKills(t, h) })
 	t.Run("system counts and boundaries", func(t *testing.T) { assertHTTPSystems(t, h) })

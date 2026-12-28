@@ -10,7 +10,7 @@ import (
 func TestBrowserCORS(t *testing.T) {
 	const approved = "https://app.example.invalid"
 	c := config{provider: authJWT, origins: []string{approved}}
-	handler := newServer(c, nil, nil).Handler
+	handler := newServer(c, nil, nil, nil).Handler
 	for _, tt := range []struct {
 		name, method, origin, requestMethod, requestHeaders, allow string
 		status                                                     int
@@ -58,7 +58,7 @@ func TestNoneMode(t *testing.T) {
 	}
 	r := httptest.NewRequest(http.MethodGet, "/indexer/v1/status", nil)
 	w := httptest.NewRecorder()
-	newServer(c, v, nil).Handler.ServeHTTP(w, r)
+	newServer(c, v, nil, nil).Handler.ServeHTTP(w, r)
 	if w.Code != http.StatusOK || w.Header().Get("WWW-Authenticate") != "" {
 		t.Fatalf("none mode did not allow anonymous access: %d", w.Code)
 	}

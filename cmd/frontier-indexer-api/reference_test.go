@@ -7,7 +7,7 @@ import (
 )
 
 func TestPublicReference(t *testing.T) {
-	h := routes(nil, testDataConfig(authJWT), fixtureStore{})
+	h := routes(nil, testDataConfig(authJWT), fixtureStore{}, nil)
 	for _, tt := range []struct{ path, contentType, marker string }{
 		{docsPath, "text/html; charset=utf-8", "integrity=\"sha384-"},
 		{docsInitPath, "text/javascript; charset=utf-8", "proxyUrl: ''"},

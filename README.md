@@ -21,6 +21,8 @@ Set up Go with [Mise, Nix, or a manual install](CONTRIBUTING.md#development-envi
 
 Set both database variables to enable data reads. With both unset, the app runs in docs/status-only mode and data routes return `503` after authentication. In protected modes, `GET /indexer/v1/status` (or `HEAD`) and data requests require a Bearer access token with this API's audience and the `indexer:read` scope. Status does not check PostgreSQL or indexer freshness.
 
+Set `KILL_CACHE_SOCKET` to an absolute path to a private Valkey Unix socket to enable optional caching of `/kills/by-solarsystem`. The 15-minute cache is shared by requests for the same tenant and time bounds. Omitted bounds share the window computed on the first cache miss; the response reports that window's actual `from` and `to`. Explicit bounds retain their exact meaning. Cache failures fall back to PostgreSQL, and HTTP responses still use `Cache-Control: no-store`.
+
 Open `/indexer/docs` on the running API for public Scalar docs, or fetch `/indexer/openapi.json`. The three data routes use `/indexer/v1/{tenant}` followed by `/characters`, `/kills`, or `/kills/by-solarsystem`.
 
 See the [Arsenal authentication setup](docs/AUTH.md) for the issuer changes, direct browser access without Cloudflare or Arsenal proxying, and deployment checks.

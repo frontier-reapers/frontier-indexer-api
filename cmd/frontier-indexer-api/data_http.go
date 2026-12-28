@@ -46,11 +46,12 @@ type indexerStore interface {
 
 type dataAPI struct {
 	store   indexerStore
+	cache   *killCache
 	tenants map[string]struct{}
 }
 
-func registerDataRoutes(mux *http.ServeMux, tenants map[string]struct{}, store indexerStore) {
-	a := dataAPI{store: store, tenants: tenants}
+func registerDataRoutes(mux *http.ServeMux, tenants map[string]struct{}, store indexerStore, cache *killCache) {
+	a := dataAPI{store: store, cache: cache, tenants: tenants}
 	mux.HandleFunc(charactersPath, a.endpoint(a.characters))
 	mux.HandleFunc(killsPath, a.endpoint(a.kills))
 	mux.HandleFunc(bySystemPath, a.endpoint(a.killsBySystem))
@@ -99,16 +100,22 @@ func (a dataAPI) killsBySystem(w http.ResponseWriter, r *http.Request, tenant st
 		writeError(w, http.StatusBadRequest, "invalid_query")
 		return
 	}
-	items, err := a.store.killsBySystem(r.Context(), tenant, window)
+	load := func(ctx context.Context) (systemKills, error) {
+		items, err := a.store.killsBySystem(ctx, tenant, window)
+		return systemKills{window.from, window.to, nonNil(items)}, err
+	}
+	result, err := a.cache.get(r.Context(), systemKillsKey(tenant, values, window), load)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "indexer_unavailable")
 		return
 	}
-	respondJSON(w, http.StatusOK, struct {
-		From  time.Time     `json:"from"`
-		To    time.Time     `json:"to"`
-		Items []systemCount `json:"items"`
-	}{window.from, window.to, nonNil(items)})
+	respondJSON(w, http.StatusOK, result)
+}
+
+type systemKills struct {
+	From  time.Time     `json:"from"`
+	To    time.Time     `json:"to"`
+	Items []systemCount `json:"items"`
 }
 
 type page[T any] struct {

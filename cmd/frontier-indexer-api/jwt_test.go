@@ -38,7 +38,7 @@ func TestJWTAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := newServer(c, v, nil).Handler
+	app := newServer(c, v, nil, nil).Handler
 
 	for _, tt := range []struct {
 		name string
