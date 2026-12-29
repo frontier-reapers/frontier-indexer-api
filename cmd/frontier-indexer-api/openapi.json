@@ -25,18 +25,47 @@
       "get": {
         "operationId": "listCharacters",
         "summary": "List indexed characters",
-        "description": "Sorted by character ID, name, or tribe ID (nulls last) with a stable tie-breaker. Names reflect current indexed metadata and may be null; tribe names are enriched from the World API. Wallet addresses are not included.",
+        "description": "Sorted by native character key (id, name, tribeId, suiAddress, assemblyCount, killCount, eveBalance) with stable tie-breaker (nulls last for nullable columns). Names reflect current indexed metadata and may be null; tribe names are enriched from the World API. Authenticated indexer:read callers receive Sui addresses, assembly/kill counts, and aggregated EVE coin balances when available.",
         "parameters": [
           {"$ref": "#/components/parameters/Tenant"},
           {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/Page"},
           {"$ref": "#/components/parameters/Cursor"},
-          {"name": "q", "in": "query", "description": "Case-insensitive literal name match or exact character ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "q", "in": "query", "description": "Case-insensitive literal name or Sui address match, or exact character ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
           {"name": "tribeId", "in": "query", "description": "Exact numeric tribe ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
-          {"name": "sort", "in": "query", "description": "Sort field. Defaults to id.", "schema": {"type": "string", "enum": ["id", "name", "tribeId"], "default": "id"}},
+          {"name": "sort", "in": "query", "description": "Sort field. Defaults to id.", "schema": {"type": "string", "enum": ["id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "eveBalance"], "default": "id"}},
           {"name": "dir", "in": "query", "description": "Sort direction. Defaults to asc.", "schema": {"type": "string", "enum": ["asc", "desc"], "default": "asc"}}
         ],
         "responses": {
           "200": {"description": "Character page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CharacterPage"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/UnknownTenant"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/assemblies": {
+      "get": {
+        "operationId": "listAssemblies",
+        "summary": "List indexed assemblies",
+        "description": "Lists non-character entities in the tenant with owner character details (linked through access_caps), cached World API owner tribe name, and power-grid settlement state. Supports native-key filtering, sorting, and cursor or numbered pagination.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/Page"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"name": "q", "in": "query", "description": "Case-insensitive literal assembly name or object ID match, or exact assembly item ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "ownerId", "in": "query", "description": "Exact numeric owner character ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "owner", "in": "query", "description": "Case-insensitive literal owner name or owner object address match, or exact owner ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "tribeId", "in": "query", "description": "Exact numeric owner tribe ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "online", "in": "query", "description": "Filter by power-grid on_at_last_settled state.", "schema": {"type": "boolean"}},
+          {"name": "sort", "in": "query", "description": "Sort field. Defaults to id.", "schema": {"type": "string", "enum": ["id", "name", "ownerId", "tribeId", "online", "lastSettledAt"], "default": "id"}},
+          {"name": "dir", "in": "query", "description": "Sort direction. Defaults to asc.", "schema": {"type": "string", "enum": ["asc", "desc"], "default": "asc"}}
+        ],
+        "responses": {
+          "200": {"description": "Assembly page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AssemblyPage"}}}},
           "400": {"$ref": "#/components/responses/BadQuery"},
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
@@ -65,12 +94,19 @@
       "get": {
         "operationId": "listKills",
         "summary": "List indexed killmails",
-        "description": "Sorted by native killmail key with Sui object ID tie-breaker. Defaults to newest first (occurredAt desc). Paginate through retained history. Participant names reflect current character metadata and may be null, including for non-character entities.",
+        "description": "Sorted by native killmail key with Sui object ID tie-breaker. Defaults to newest first (occurredAt desc). Supports cursor or numbered pagination and native-key filtering. Participant names reflect current character metadata and may be null, including for non-character entities.",
         "parameters": [
           {"$ref": "#/components/parameters/Tenant"},
           {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/Page"},
           {"$ref": "#/components/parameters/Cursor"},
           {"name": "solarSystemId", "in": "query", "description": "Exact solar system ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "killerId", "in": "query", "description": "Exact numeric killer character/entity ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "victimId", "in": "query", "description": "Exact numeric victim character/entity ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "killer", "in": "query", "description": "Case-insensitive literal killer name match or exact killer ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "victim", "in": "query", "description": "Case-insensitive literal victim name match or exact victim ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "from", "in": "query", "description": "Inclusive RFC 3339 lower bound on occurredAt (up to microsecond precision).", "schema": {"type": "string", "format": "date-time"}},
+          {"name": "to", "in": "query", "description": "Inclusive RFC 3339 upper bound on occurredAt (up to microsecond precision).", "schema": {"type": "string", "format": "date-time"}},
           {"name": "sort", "in": "query", "description": "Sort field. Defaults to occurredAt.", "schema": {"type": "string", "enum": ["occurredAt", "solarSystemId", "killerId", "victimId", "lossType", "killId"], "default": "occurredAt"}},
           {"name": "dir", "in": "query", "description": "Sort direction. Defaults to desc.", "schema": {"type": "string", "enum": ["asc", "desc"], "default": "desc"}}
         ],
@@ -110,7 +146,8 @@
     "parameters": {
       "Tenant": {"name": "tenant", "in": "path", "required": true, "description": "A tenant enabled by the API operator.", "schema": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$"}},
       "Limit": {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50, "minimum": 1, "maximum": 100}},
-      "Cursor": {"name": "cursor", "in": "query", "description": "The opaque nextCursor from a previous page of this route, tenant, and filter.", "schema": {"type": "string"}}
+      "Page": {"name": "page", "in": "query", "description": "1-indexed page number (mutually exclusive with cursor).", "schema": {"type": "integer", "minimum": 1, "maximum": 10000}},
+      "Cursor": {"name": "cursor", "in": "query", "description": "The opaque nextCursor from a previous page of this route, tenant, and filter (mutually exclusive with page).", "schema": {"type": "string"}}
     },
     "responses": {
       "Status": {"description": "API available", "content": {"application/json": {"schema": {"type": "object", "required": ["status"], "properties": {"status": {"const": "ok"}}}}}},
@@ -122,13 +159,44 @@
     },
     "schemas": {
       "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}},
+      "CharacterEVE": {
+        "type": "object",
+        "required": ["balance", "decimals", "symbol", "coinCount"],
+        "properties": {
+          "balance": {"type": "string", "description": "Raw integer balance sum across eve_coins owned by suiAddress."},
+          "decimals": {"type": "integer", "minimum": 0, "maximum": 36},
+          "symbol": {"type": "string"},
+          "coinCount": {"type": "integer", "format": "int64", "minimum": 1}
+        }
+      },
       "Character": {
-        "type": "object", "required": ["id", "name", "tribeId", "tribeName"],
+        "type": "object",
+        "required": ["id", "name", "tribeId", "tribeName", "suiAddress", "assemblyCount", "killCount", "eve"],
         "properties": {
           "id": {"type": "string", "description": "Tenant-scoped character item ID."},
           "name": {"type": ["string", "null"]},
           "tribeId": {"type": "string"},
-          "tribeName": {"type": ["string", "null"], "description": "Cached display name from the World API, or null when unavailable."}
+          "tribeName": {"type": ["string", "null"], "description": "Cached display name from the World API, or null when unavailable."},
+          "suiAddress": {"type": "string", "description": "Sui wallet owner address from character_identities."},
+          "assemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "killCount": {"type": "integer", "format": "int64", "minimum": 0, "description": "Distinct killmail IDs where killer_id matches this character."},
+          "eve": {"oneOf": [{"$ref": "#/components/schemas/CharacterEVE"}, {"type": "null"}]}
+        }
+      },
+      "Assembly": {
+        "type": "object",
+        "required": ["id", "objectId", "name", "ownerId", "ownerName", "ownerTribeId", "ownerTribeName", "ownerAddress", "online", "lastSettledAt"],
+        "properties": {
+          "id": {"type": "string", "description": "Tenant-scoped assembly item ID."},
+          "objectId": {"type": "string", "description": "Sui entity object ID."},
+          "name": {"type": ["string", "null"]},
+          "ownerId": {"type": ["string", "null"]},
+          "ownerName": {"type": ["string", "null"]},
+          "ownerTribeId": {"type": ["string", "null"]},
+          "ownerTribeName": {"type": ["string", "null"], "description": "Cached display name from the World API, or null when unavailable."},
+          "ownerAddress": {"type": ["string", "null"], "description": "Access cap owner address (character entity ID when owned by a character)."},
+          "online": {"type": ["boolean", "null"], "description": "Power-grid on_at_last_settled state."},
+          "lastSettledAt": {"type": ["string", "null"], "format": "date-time", "description": "UTC timestamp converted from power_grids.last_settled_ms."}
         }
       },
       "Tribe": {
@@ -145,10 +213,19 @@
         }
       },
       "CharacterPage": {
-        "type": "object", "required": ["items", "nextCursor"],
+        "type": "object", "required": ["items", "nextCursor", "total"],
         "properties": {
           "items": {"type": "array", "items": {"$ref": "#/components/schemas/Character"}},
-          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."}
+          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."},
+          "total": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "AssemblyPage": {
+        "type": "object", "required": ["items", "nextCursor", "total"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/Assembly"}},
+          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."},
+          "total": {"type": "integer", "format": "int64", "minimum": 0}
         }
       },
       "Kill": {
@@ -166,10 +243,11 @@
         }
       },
       "KillPage": {
-        "type": "object", "required": ["items", "nextCursor"],
+        "type": "object", "required": ["items", "nextCursor", "total"],
         "properties": {
           "items": {"type": "array", "items": {"$ref": "#/components/schemas/Kill"}},
-          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."}
+          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."},
+          "total": {"type": "integer", "format": "int64", "minimum": 0}
         }
       },
       "SystemCounts": {

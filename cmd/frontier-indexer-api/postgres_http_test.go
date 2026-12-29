@@ -11,6 +11,7 @@ func assertPostgresHTTPPayloads(t *testing.T, db *postgresStore) {
 	t.Helper()
 	h := routes(nil, testDataConfig(authNone), db, nil)
 	t.Run("characters", func(t *testing.T) { assertHTTPCharacters(t, h) })
+	t.Run("assemblies", func(t *testing.T) { assertHTTPAssemblies(t, h) })
 	t.Run("kills", func(t *testing.T) { assertHTTPKills(t, h) })
 	t.Run("system counts and boundaries", func(t *testing.T) { assertHTTPSystems(t, h) })
 }
@@ -34,6 +35,16 @@ func assertHTTPCharacters(t *testing.T, h http.Handler) {
 		t.Fatalf("unexpected other tenant characters: %+v", other)
 	}
 	assertName(t, other.Items[0].Name, "Other Tenant Pilot")
+}
+
+func assertHTTPAssemblies(t *testing.T, h http.Handler) {
+	t.Helper()
+	res := readResult[page[assembly]](t, callRoute(h, "GET", tenantRoute+"/assemblies?limit=5", ""))
+	if res.Total != 1 || len(res.Items) != 1 || res.Items[0].ID != "12" {
+		t.Fatalf("unexpected assemblies payload: %+v", res)
+	}
+	assertName(t, res.Items[0].Name, "Not a character")
+	assertName(t, res.Items[0].OwnerID, "10")
 }
 
 func assertHTTPKills(t *testing.T, h http.Handler) {

@@ -146,13 +146,13 @@ func newTribeRouteFixture(t *testing.T, captured *pageQuery) http.Handler {
 	t.Cleanup(srv.Close)
 	store := fixtureStore{
 		tribeIDsFn: func(string) ([]string, error) { return []string{"1", "2", "3"}, nil },
-		charactersFn: func(_ string, q pageQuery) ([]character, error) {
+		charactersFn: func(_ string, q pageQuery) ([]character, int64, error) {
 			*captured = q
 			name := "Alice"
 			return []character{
 				{ID: "11", ObjectID: "o1", Name: &name, TribeID: "1"},
 				{ID: "12", ObjectID: "o2", Name: nil, TribeID: "2"},
-			}, nil
+			}, 2, nil
 		},
 	}
 	mux := http.NewServeMux()
@@ -209,25 +209,6 @@ func assertBadCharacterQueries(t *testing.T, mux http.Handler) {
 	for _, bad := range []string{"sort=bogus", "sort=tribe", "dir=sideways", "tribe=1", "tribeId=vangu", "tribeId=" + strings.Repeat("1", 21)} {
 		if code := callRoute(mux, "GET", tenantRoute+"/characters?"+bad, "").Code; code != 400 {
 			t.Errorf("bad query %q: got %d want 400", bad, code)
-		}
-	}
-}
-
-func TestBuildCharactersQuerySQL(t *testing.T) {
-	for _, sortBy := range []string{"id", "name", "tribeId"} {
-		for _, sortDir := range []string{"asc", "desc"} {
-			sql, args := buildCharactersQuery("stillness", pageQuery{
-				limit: 25, filter: "pi", tribeID: "1",
-				sortBy: sortBy, sortDir: sortDir,
-				after: cursor{ID: "obj-1", ItemID: "10", Key: "alpha"},
-			})
-			wantArgs := 9
-			if sortBy == "id" {
-				wantArgs = 7
-			}
-			if !strings.Contains(sql, "ORDER BY") || strings.Contains(sql, "unnest") || len(args) != wantArgs {
-				t.Fatalf("unexpected query for %s %s: %d args (want %d)\n%s", sortBy, sortDir, len(args), wantArgs, sql)
-			}
 		}
 	}
 }

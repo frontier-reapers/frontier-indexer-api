@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -49,11 +48,46 @@ func queryRows[T any](ctx context.Context, db *postgresStore, statement string, 
 	return items, err
 }
 
+func queryPage[T any](ctx context.Context, db *postgresStore, countSQL string, countArgs []any, listSQL string, listArgs []any) ([]T, int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var (
+		items []T
+		total int64
+	)
+	err := pgx.BeginTxFunc(ctx, db.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, countSQL, countArgs...).Scan(&total); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, listSQL, listArgs...)
+		if err != nil {
+			return err
+		}
+		items, err = pgx.CollectRows(rows, pgx.RowToStructByPos[T])
+		return err
+	})
+	return items, total, err
+}
+
+func pageOffset(q pageQuery) int {
+	if q.page > 0 {
+		return (q.page - 1) * q.limit
+	}
+	return 0
+}
+
 type characterRow struct {
-	ID       string
-	ObjectID string
-	Name     *string
-	TribeID  string
+	ID            string
+	ObjectID      string
+	Name          *string
+	TribeID       string
+	SuiAddress    string
+	AssemblyCount int64
+	KillCount     int64
+	EVEBalance    *string
+	EVEDecimals   *int16
+	EVESymbol     *string
+	EVECoinCount  int64
 }
 
 type tribeIDRow struct {
@@ -72,17 +106,60 @@ func (db *postgresStore) tribeIDs(ctx context.Context, tenant string) ([]string,
 	return ids, nil
 }
 
-func (db *postgresStore) characters(ctx context.Context, tenant string, q pageQuery) ([]character, error) {
-	statement, args := buildCharactersQuery(tenant, q)
-	rows, err := queryRows[characterRow](ctx, db, statement, args...)
+func (db *postgresStore) characters(ctx context.Context, tenant string, q pageQuery) ([]character, int64, error) {
+	countSQL, countArgs := buildCharactersCountQuery(tenant, q)
+	listSQL, listArgs := buildCharactersQuery(tenant, q)
+	rows, total, err := queryPage[characterRow](ctx, db, countSQL, countArgs, listSQL, listArgs)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	items := make([]character, len(rows))
 	for i, row := range rows {
-		items[i] = character{ID: row.ID, ObjectID: row.ObjectID, Name: row.Name, TribeID: row.TribeID}
+		items[i] = row.toCharacter()
 	}
-	return items, nil
+	return items, total, nil
+}
+
+func (r characterRow) toCharacter() character {
+	return character{
+		ID:            r.ID,
+		ObjectID:      r.ObjectID,
+		Name:          r.Name,
+		TribeID:       r.TribeID,
+		SuiAddress:    r.SuiAddress,
+		AssemblyCount: r.AssemblyCount,
+		KillCount:     r.KillCount,
+		EVE:           buildCharacterEVE(r.EVEBalance, r.EVEDecimals, r.EVESymbol, r.EVECoinCount),
+	}
+}
+
+func buildCharacterEVE(balance *string, decimals *int16, symbol *string, count int64) *characterEVE {
+	if count <= 0 || balance == nil {
+		return nil
+	}
+	var dec int16
+	if decimals != nil {
+		dec = *decimals
+	}
+	sym := "EVE"
+	if symbol != nil && *symbol != "" {
+		sym = *symbol
+	}
+	return &characterEVE{Balance: *balance, Decimals: dec, Symbol: sym, CoinCount: count}
+}
+
+const characterFilterWhere = `
+WHERE e.tenant = $1
+  AND ($2::text = '' OR e.item_id = $2 OR strpos(lower(m.name), lower($2)) > 0 OR strpos(lower(c.owner_address), lower($2)) > 0)
+  AND ($3::varchar = '' OR c.tribe_id = $3)`
+
+func buildCharactersCountQuery(tenant string, q pageQuery) (string, []any) {
+	statement := `
+SELECT count(*)::bigint
+FROM indexer.character_identities AS c
+JOIN indexer.entities AS e ON e.id = c.entity_id
+LEFT JOIN indexer.entity_metadata AS m ON m.entity_id = e.id` + characterFilterWhere
+	return statement, []any{tenant, q.filter, q.tribeID}
 }
 
 func buildCharactersQuery(tenant string, q pageQuery) (string, []any) {
@@ -91,40 +168,90 @@ func buildCharactersQuery(tenant string, q pageQuery) (string, []any) {
 	order := characterOrderSQL(sortBy, sortDir)
 	hasCursor := q.after.ID != ""
 	statement := `
-SELECT e.item_id, e.id, NULLIF(btrim(m.name), ''), c.tribe_id
+WITH assembly_counts AS (
+    SELECT ac.owner_address AS char_entity_id, count(*)::bigint AS assembly_count
+    FROM indexer.entities AS ae
+    LEFT JOIN indexer.character_identities AS aci ON aci.entity_id = ae.id
+    JOIN indexer.access_caps AS ac ON ac.id = ae.access_cap_id
+    WHERE ae.tenant = $1 AND aci.entity_id IS NULL
+    GROUP BY ac.owner_address
+), kill_counts AS (
+    SELECT killer_id, count(DISTINCT kill_id)::bigint AS kill_count
+    FROM indexer.killmails
+    WHERE tenant = $1
+    GROUP BY killer_id
+), eve_meta AS (
+    SELECT decimals, symbol
+    FROM indexer.eve_currency
+    ORDER BY checkpoint_updated DESC
+    LIMIT 1
+), eve_balances AS (
+    SELECT owner_address, sum(balance) AS balance_num, sum(balance)::text AS balance_text, count(*)::bigint AS coin_count
+    FROM indexer.eve_coins
+    GROUP BY owner_address
+)
+SELECT e.item_id, e.id, NULLIF(btrim(m.name), ''), c.tribe_id, c.owner_address,
+       COALESCE(acnt.assembly_count, 0), COALESCE(kcnt.kill_count, 0),
+       eb.balance_text, em.decimals, em.symbol, COALESCE(eb.coin_count, 0)
 FROM indexer.character_identities AS c
 JOIN indexer.entities AS e ON e.id = c.entity_id
 LEFT JOIN indexer.entity_metadata AS m ON m.entity_id = e.id
-WHERE e.tenant = $1
-  AND ($5::text = '' OR e.item_id = $5 OR strpos(lower(m.name), lower($5)) > 0)
-  AND ($6::varchar = '' OR c.tribe_id = $6)
-  AND (NOT $7::boolean OR ` + order.after + `)
+LEFT JOIN assembly_counts AS acnt ON acnt.char_entity_id = e.id
+LEFT JOIN kill_counts AS kcnt ON kcnt.killer_id = e.item_id
+LEFT JOIN eve_balances AS eb ON eb.owner_address = c.owner_address
+LEFT JOIN eve_meta AS em ON true` + characterFilterWhere + `
+  AND (NOT $6::boolean OR ` + order.after + `)
 ORDER BY ` + order.orderBy + `
-LIMIT $4`
-	args := []any{tenant, q.after.ItemID, q.after.ID, q.limit + 1, q.filter, q.tribeID, hasCursor}
-	if sortBy != "id" {
-		args = append(args, q.after.Key, q.after.Null)
-	}
-	return statement, args
+LIMIT $4 OFFSET $5`
+	args := []any{tenant, q.filter, q.tribeID, q.limit + 1, pageOffset(q), hasCursor, q.after.ItemID, q.after.ID}
+	return statement, appendCharacterCursorArgs(args, sortBy, q.after)
 }
 
-type characterOrderClause struct {
+func appendCharacterCursorArgs(args []any, sortBy string, after cursor) []any {
+	switch sortBy {
+	case "id":
+		return args
+	case "assemblyCount", "killCount":
+		return append(args, defaultIfEmpty(after.Key, "0"))
+	case "eveBalance":
+		return append(args, defaultIfEmpty(after.Key, "0"), after.Null)
+	default:
+		return append(args, after.Key, after.Null)
+	}
+}
+
+type orderClause struct {
 	after   string
 	orderBy string
 }
 
-func characterOrderSQL(sortBy, sortDir string) characterOrderClause {
+func characterOrderSQL(sortBy, sortDir string) orderClause {
 	dir, op := orderDirOp(sortDir)
 	switch sortBy {
 	case "name":
-		return nullLastOrder("(NULLIF(btrim(m.name), '') IS NULL)", "lower(COALESCE(NULLIF(btrim(m.name), ''), ''))", "e.item_id, e.id", "($2::varchar, $3::varchar)", dir, op)
+		return nullLastOrder("(NULLIF(btrim(m.name), '') IS NULL)", "lower(COALESCE(NULLIF(btrim(m.name), ''), ''))", "text", dir, op)
 	case "tribeId":
-		return nullLastOrder("(NULLIF(c.tribe_id, '') IS NULL)", "COALESCE(NULLIF(c.tribe_id, ''), '')", "e.item_id, e.id", "($2::varchar, $3::varchar)", dir, op)
+		return nullLastOrder("(NULLIF(c.tribe_id, '') IS NULL)", "COALESCE(NULLIF(c.tribe_id, ''), '')", "text", dir, op)
+	case "suiAddress":
+		return nullLastOrder("(NULLIF(c.owner_address, '') IS NULL)", "lower(COALESCE(NULLIF(c.owner_address, ''), ''))", "text", dir, op)
+	case "assemblyCount":
+		return directOrder("COALESCE(acnt.assembly_count, 0)", "bigint", dir, op)
+	case "killCount":
+		return directOrder("COALESCE(kcnt.kill_count, 0)", "bigint", dir, op)
+	case "eveBalance":
+		return nullLastOrder("(eb.balance_num IS NULL)", "COALESCE(eb.balance_num, 0)", "numeric", dir, op)
 	default:
-		return characterOrderClause{
-			after:   "(e.item_id, e.id) " + op + " ($2::varchar, $3::varchar)",
+		return orderClause{
+			after:   "(e.item_id, e.id) " + op + " ($7::varchar, $8::varchar)",
 			orderBy: "e.item_id " + dir + ", e.id " + dir,
 		}
+	}
+}
+
+func directOrder(keyExpr, cast, dir, op string) orderClause {
+	return orderClause{
+		after:   "(" + keyExpr + ", e.item_id, e.id) " + op + " ($9::" + cast + ", $7::varchar, $8::varchar)",
+		orderBy: keyExpr + " " + dir + ", e.item_id " + dir + ", e.id " + dir,
 	}
 }
 
@@ -135,21 +262,49 @@ func orderDirOp(sortDir string) (string, string) {
 	return "ASC", ">"
 }
 
-func nullLastOrder(isNullExpr, keyExpr, tieCols, tieParams, dir, op string) characterOrderClause {
-	return characterOrderClause{
-		after: "(" + isNullExpr + " > $9::boolean OR (" + isNullExpr + " = $9::boolean AND (" +
-			keyExpr + ", " + tieCols + ") " + op + " ($8::text, " + strings.TrimPrefix(strings.TrimSuffix(tieParams, ")"), "(") + ")))",
+func nullLastOrder(isNullExpr, keyExpr, cast, dir, op string) orderClause {
+	return orderClause{
+		after: "(" + isNullExpr + " > $10::boolean OR (" + isNullExpr + " = $10::boolean AND (" +
+			keyExpr + ", e.item_id, e.id) " + op + " ($9::" + cast + ", $7::varchar, $8::varchar)))",
 		orderBy: isNullExpr + " ASC, " + keyExpr + " " + dir + ", e.item_id " + dir + ", e.id " + dir,
 	}
 }
 
-func (db *postgresStore) kills(ctx context.Context, tenant string, q pageQuery) ([]kill, error) {
-	statement, args := buildKillsQuery(tenant, q)
-	items, err := queryRows[kill](ctx, db, statement, args...)
+const killFilterWhere = `
+WHERE tenant = $1
+  AND ($2::varchar = '' OR solar_system_id = $2)
+  AND ($3::varchar = '' OR killer_id = $3)
+  AND ($4::varchar = '' OR victim_id = $4)
+  AND ($5::text = '' OR killer_id = $5 OR EXISTS (
+      SELECT 1 FROM indexer.entities AS ke
+      LEFT JOIN indexer.character_identities AS kc ON kc.entity_id = ke.id
+      LEFT JOIN indexer.entity_metadata AS km ON km.entity_id = kc.entity_id
+      WHERE ke.tenant = $1 AND ke.item_id = killmails.killer_id
+        AND strpos(lower(km.name), lower($5)) > 0
+  ))
+  AND ($6::text = '' OR victim_id = $6 OR EXISTS (
+      SELECT 1 FROM indexer.entities AS ve
+      LEFT JOIN indexer.character_identities AS vc ON vc.entity_id = ve.id
+      LEFT JOIN indexer.entity_metadata AS vm ON vm.entity_id = vc.entity_id
+      WHERE ve.tenant = $1 AND ve.item_id = killmails.victim_id
+        AND strpos(lower(vm.name), lower($6)) > 0
+  ))
+  AND ($7::timestamptz IS NULL OR occurred_at >= $7)
+  AND ($8::timestamptz IS NULL OR occurred_at <= $8)`
+
+func (db *postgresStore) kills(ctx context.Context, tenant string, q pageQuery) ([]kill, int64, error) {
+	countSQL, countArgs := buildKillsCountQuery(tenant, q)
+	listSQL, listArgs := buildKillsQuery(tenant, q)
+	items, total, err := queryPage[kill](ctx, db, countSQL, countArgs, listSQL, listArgs)
 	for i := range items {
 		items[i].OccurredAt = items[i].OccurredAt.UTC()
 	}
-	return items, err
+	return items, total, err
+}
+
+func buildKillsCountQuery(tenant string, q pageQuery) (string, []any) {
+	statement := `SELECT count(*)::bigint FROM indexer.killmails` + killFilterWhere
+	return statement, []any{tenant, q.filter, q.killerID, q.victimID, q.killer, q.victim, q.from, q.to}
 }
 
 func buildKillsQuery(tenant string, q pageQuery) (string, []any) {
@@ -158,24 +313,14 @@ func buildKillsQuery(tenant string, q pageQuery) (string, []any) {
 	col, cast := killOrderColumn(sortBy)
 	dir, op := orderDirOp(sortDir)
 	hasCursor := q.after.ID != ""
-	var cursorVal any = q.after.Key
-	if sortBy == "occurredAt" {
-		var at *time.Time
-		if q.after.At != 0 {
-			t := time.UnixMicro(q.after.At).UTC()
-			at = &t
-		}
-		cursorVal = at
-	}
+	cursorVal := killCursorValue(sortBy, q.after)
 	statement := `
 WITH page AS MATERIALIZED (
     SELECT id, kill_id, occurred_at, solar_system_id, loss_type, killer_id, victim_id
-    FROM indexer.killmails
-    WHERE tenant = $1
-      AND ($4::varchar = '' OR solar_system_id = $4)
-      AND (NOT $5::boolean OR (` + col + `, id) ` + op + ` ($6::` + cast + `, $2::varchar))
+    FROM indexer.killmails` + killFilterWhere + `
+      AND (NOT $11::boolean OR (` + col + `, id) ` + op + ` ($12::` + cast + `, $13::varchar))
     ORDER BY ` + col + ` ` + dir + `, id ` + dir + `
-    LIMIT $3
+    LIMIT $9 OFFSET $10
 ), participants AS (
     SELECT DISTINCT p.item_id FROM page CROSS JOIN LATERAL (VALUES(killer_id), (victim_id)) AS p(item_id)
 ), names AS (
@@ -192,7 +337,22 @@ FROM page AS p
 LEFT JOIN names AS k ON k.item_id = p.killer_id
 LEFT JOIN names AS v ON v.item_id = p.victim_id
 ORDER BY p.` + col + ` ` + dir + `, p.id ` + dir
-	return statement, []any{tenant, q.after.ID, q.limit + 1, q.filter, hasCursor, cursorVal}
+	args := []any{
+		tenant, q.filter, q.killerID, q.victimID, q.killer, q.victim, q.from, q.to,
+		q.limit + 1, pageOffset(q), hasCursor, cursorVal, q.after.ID,
+	}
+	return statement, args
+}
+
+func killCursorValue(sortBy string, after cursor) any {
+	if sortBy != "occurredAt" {
+		return after.Key
+	}
+	if after.At == 0 {
+		return (*time.Time)(nil)
+	}
+	t := time.UnixMicro(after.At).UTC()
+	return &t
 }
 
 func killOrderColumn(sortBy string) (string, string) {

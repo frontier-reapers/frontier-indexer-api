@@ -19,14 +19,21 @@ func testDataConfig(provider string) config {
 }
 
 type fixtureStore struct {
-	charactersFn func(string, pageQuery) ([]character, error)
+	charactersFn func(string, pageQuery) ([]character, int64, error)
+	assembliesFn func(string, pageQuery) ([]assembly, int64, error)
 	tribeIDsFn   func(string) ([]string, error)
-	killsFn      func(string, pageQuery) ([]kill, error)
+	killsFn      func(string, pageQuery) ([]kill, int64, error)
 	systemsFn    func(string, timeWindow) ([]systemCount, error)
 }
 
-func (s fixtureStore) characters(_ context.Context, tenant string, q pageQuery) ([]character, error) {
+func (s fixtureStore) characters(_ context.Context, tenant string, q pageQuery) ([]character, int64, error) {
 	return s.charactersFn(tenant, q)
+}
+func (s fixtureStore) assemblies(_ context.Context, tenant string, q pageQuery) ([]assembly, int64, error) {
+	if s.assembliesFn == nil {
+		return nil, 0, nil
+	}
+	return s.assembliesFn(tenant, q)
 }
 func (s fixtureStore) tribeIDs(_ context.Context, tenant string) ([]string, error) {
 	if s.tribeIDsFn == nil {
@@ -34,7 +41,7 @@ func (s fixtureStore) tribeIDs(_ context.Context, tenant string) ([]string, erro
 	}
 	return s.tribeIDsFn(tenant)
 }
-func (s fixtureStore) kills(_ context.Context, tenant string, q pageQuery) ([]kill, error) {
+func (s fixtureStore) kills(_ context.Context, tenant string, q pageQuery) ([]kill, int64, error) {
 	return s.killsFn(tenant, q)
 }
 func (s fixtureStore) killsBySystem(_ context.Context, tenant string, window timeWindow) ([]systemCount, error) {
@@ -43,18 +50,24 @@ func (s fixtureStore) killsBySystem(_ context.Context, tenant string, window tim
 
 func characterFixture(t *testing.T) fixtureStore {
 	t.Helper()
-	data := []character{{ID: "11", ObjectID: "object-a"}, {ID: "12", ObjectID: "object-b"}}
-	return fixtureStore{charactersFn: func(tenant string, q pageQuery) ([]character, error) {
+	data := []character{
+		{ID: "11", ObjectID: "object-a", SuiAddress: "0x" + strings.Repeat("a", 64), AssemblyCount: 2, KillCount: 3, EVE: &characterEVE{Balance: "1500000", Decimals: 6, Symbol: "EVE", CoinCount: 1}},
+		{ID: "12", ObjectID: "object-b", SuiAddress: "0x" + strings.Repeat("b", 64)},
+	}
+	return fixtureStore{charactersFn: func(tenant string, q pageQuery) ([]character, int64, error) {
 		if tenant != "fixture" || q.limit != 1 {
 			t.Fatal("unexpected query")
 		}
+		if q.page == 2 {
+			return data[1:], int64(len(data)), nil
+		}
 		if q.after.ID == "" {
-			return data, nil
+			return data, int64(len(data)), nil
 		}
 		if q.after.ID != "object-a" || q.after.ItemID != "11" {
 			t.Fatal("unexpected cursor anchor")
 		}
-		return data[1:], nil
+		return data[1:], int64(len(data)), nil
 	}}
 }
 
@@ -62,16 +75,32 @@ func TestCharacterPagination(t *testing.T) {
 	h := routes(nil, testDataConfig(authNone), characterFixture(t), nil)
 	path := tenantRoute + "/characters?limit=1"
 	first := readResult[page[character]](t, callRoute(h, "GET", path, ""))
-	if len(first.Items) != 1 || first.Items[0].ID != "11" || first.NextCursor == nil {
-		t.Fatalf("unexpected first page: %+v", first)
-	}
+	assertFirstCharacterPage(t, first)
 	next := readResult[page[character]](t, callRoute(h, "GET", path+"&cursor="+*first.NextCursor, ""))
-	if len(next.Items) != 1 || next.Items[0].ID != "12" || next.NextCursor != nil {
+	if len(next.Items) != 1 || next.Items[0].ID != "12" || next.NextCursor != nil || next.Total != 2 {
 		t.Fatalf("unexpected next page: %+v", next)
 	}
-	for _, target := range []string{"/indexer/v1/other/characters", tenantRoute + "/kills"} {
-		w := callRoute(h, "GET", target+"?cursor="+*first.NextCursor, "")
-		if w.Code != 400 {
+	numbered := readResult[page[character]](t, callRoute(h, "GET", path+"&page=2", ""))
+	if len(numbered.Items) != 1 || numbered.Items[0].ID != "12" || numbered.Total != 2 {
+		t.Fatalf("unexpected numbered page: %+v", numbered)
+	}
+	assertForeignCursorRejected(t, h, *first.NextCursor)
+}
+
+func assertFirstCharacterPage(t *testing.T, first page[character]) {
+	t.Helper()
+	if len(first.Items) != 1 || first.Items[0].ID != "11" || first.NextCursor == nil || first.Total != 2 {
+		t.Fatalf("unexpected first page: %+v", first)
+	}
+	if first.Items[0].AssemblyCount != 2 || first.Items[0].KillCount != 3 || first.Items[0].EVE == nil {
+		t.Fatalf("missing character enrichment: %+v", first.Items[0])
+	}
+}
+
+func assertForeignCursorRejected(t *testing.T, h http.Handler, cur string) {
+	t.Helper()
+	for _, target := range []string{"/indexer/v1/other/characters", tenantRoute + "/kills", tenantRoute + "/assemblies"} {
+		if w := callRoute(h, "GET", target+"?cursor="+cur, ""); w.Code != 400 {
 			t.Errorf("foreign cursor accepted for %s: %d", target, w.Code)
 		}
 	}
@@ -95,31 +124,96 @@ func TestCharacterCursorRequiresSameFilter(t *testing.T) {
 	}
 }
 
+func TestCharacterSortAndAnchors(t *testing.T) {
+	items := []character{
+		{ID: "11", ObjectID: "obj-1", SuiAddress: "0xABC", AssemblyCount: 4, KillCount: 9, EVE: &characterEVE{Balance: "2500", Decimals: 2, Symbol: "EVE", CoinCount: 1}},
+		{ID: "12", ObjectID: "obj-2", SuiAddress: "0xDEF"},
+	}
+	store := fixtureStore{charactersFn: func(_ string, q pageQuery) ([]character, int64, error) {
+		if q.after.ID != "" {
+			return items[1:], 2, nil
+		}
+		return items, 2, nil
+	}}
+	h := routes(nil, testDataConfig(authNone), store, nil)
+	for _, tc := range []struct{ sort, wantKey string }{
+		{"suiAddress", "0xabc"},
+		{"assemblyCount", "4"},
+		{"killCount", "9"},
+		{"eveBalance", "2500"},
+	} {
+		path := tenantRoute + "/characters?limit=1&sort=" + tc.sort + "&dir=desc"
+		first := readResult[page[character]](t, callRoute(h, "GET", path, ""))
+		if first.NextCursor == nil {
+			t.Fatalf("sort=%s missing cursor", tc.sort)
+		}
+		c, err := decodeCursor(*first.NextCursor, "fixture", "characters")
+		if err != nil || c.Key != tc.wantKey || c.Sort != tc.sort || c.Dir != "desc" {
+			t.Fatalf("sort=%s bad cursor %+v err=%v", tc.sort, c, err)
+		}
+		if w := callRoute(h, "GET", path+"&cursor="+*first.NextCursor, ""); w.Code != 200 {
+			t.Fatalf("sort=%s valid cursor rejected: %d", tc.sort, w.Code)
+		}
+	}
+}
+
 func TestKillsPaginationAndOutage(t *testing.T) {
 	occurred := time.Date(2030, 1, 1, 2, 3, 4, 123456000, time.UTC)
-	store := fixtureStore{killsFn: func(_ string, q pageQuery) ([]kill, error) {
+	store := fixtureStore{killsFn: func(_ string, q pageQuery) ([]kill, int64, error) {
 		if q.after.At == 0 {
-			return []kill{{ID: "b", OccurredAt: occurred}, {ID: "a", OccurredAt: occurred}}, nil
+			return []kill{{ID: "b", OccurredAt: occurred}, {ID: "a", OccurredAt: occurred}}, 2, nil
 		}
 		if q.after.ID != "b" || q.after.At != occurred.UnixMicro() {
 			t.Fatal("lost timestamp precision or tie-breaker")
 		}
-		return nil, nil
+		return nil, 0, nil
 	}}
 	h := routes(nil, testDataConfig(authNone), store, nil)
 	path := tenantRoute + "/kills?limit=1"
 	first := readResult[page[kill]](t, callRoute(h, "GET", path, ""))
-	if len(first.Items) != 1 || first.Items[0].ID != "b" || first.NextCursor == nil {
-		t.Fatal("unexpected first kill page")
-	}
+	assertFirstKillPage(t, first)
 	empty := callRoute(h, "GET", path+"&cursor="+*first.NextCursor, "")
-	if empty.Body.String() != "{\"items\":[],\"nextCursor\":null}\n" {
+	if empty.Body.String() != "{\"items\":[],\"nextCursor\":null,\"total\":0}\n" {
 		t.Fatalf("unexpected empty result: %s", empty.Body.String())
 	}
-	store.killsFn = func(string, pageQuery) ([]kill, error) { return nil, errors.New("private database error") }
+	store.killsFn = func(string, pageQuery) ([]kill, int64, error) { return nil, 0, errors.New("private database error") }
 	failed := callRoute(routes(nil, testDataConfig(authNone), store, nil), "GET", path, "")
 	if failed.Code != 503 || failed.Body.String() != "{\"error\":\"indexer_unavailable\"}\n" {
 		t.Fatalf("unexpected database failure response: %d %s", failed.Code, failed.Body.String())
+	}
+}
+
+func assertFirstKillPage(t *testing.T, first page[kill]) {
+	t.Helper()
+	if len(first.Items) != 1 || first.Items[0].ID != "b" || first.NextCursor == nil || first.Total != 2 {
+		t.Fatal("unexpected first kill page")
+	}
+}
+
+func TestKillFiltersAndCursorBinding(t *testing.T) {
+	occurred := time.Date(2030, 1, 1, 2, 3, 4, 0, time.UTC)
+	store := fixtureStore{killsFn: func(_ string, q pageQuery) ([]kill, int64, error) {
+		if q.after.ID != "" {
+			return []kill{{ID: "k2", OccurredAt: occurred}}, 2, nil
+		}
+		return []kill{{ID: "k1", OccurredAt: occurred}, {ID: "k2", OccurredAt: occurred}}, 2, nil
+	}}
+	h := routes(nil, testDataConfig(authNone), store, nil)
+	query := "limit=1&killerId=11&victimId=12&killer=Alpha&victim=Beta&from=2030-01-01T00:00:00Z&to=2030-01-02T00:00:00Z"
+	first := readResult[page[kill]](t, callRoute(h, "GET", tenantRoute+"/kills?"+query, ""))
+	if first.NextCursor == nil {
+		t.Fatal("missing cursor")
+	}
+	if w := callRoute(h, "GET", tenantRoute+"/kills?"+query+"&cursor="+*first.NextCursor, ""); w.Code != 200 {
+		t.Fatalf("matching filter cursor rejected: %d", w.Code)
+	}
+	for _, mismatch := range []string{
+		"limit=1&killerId=99", "limit=1&victimId=12", "limit=1&killer=Other",
+		"limit=1&from=2030-01-01T00:00:00Z", "limit=1",
+	} {
+		if w := callRoute(h, "GET", tenantRoute+"/kills?"+mismatch+"&cursor="+*first.NextCursor, ""); w.Code != 400 {
+			t.Errorf("mismatched filter cursor accepted for %s: %d", mismatch, w.Code)
+		}
 	}
 }
 
@@ -144,7 +238,7 @@ func TestSystemsWindow(t *testing.T) {
 }
 
 func TestDataRoutesProtectTenantAndMethod(t *testing.T) {
-	for _, path := range []string{"/characters", "/kills", "/kills/by-solarsystem"} {
+	for _, path := range []string{"/characters", "/assemblies", "/kills", "/kills/by-solarsystem"} {
 		h := routes(nil, testDataConfig(authJWT), fixtureStore{}, nil)
 		if w := callRoute(h, "GET", tenantRoute+path, ""); w.Code != 401 {
 			t.Errorf("unprotected route %s: %d", path, w.Code)
@@ -159,7 +253,7 @@ func TestDataRoutesProtectTenantAndMethod(t *testing.T) {
 		{"GET", "/indexer/v1/unlisted/kills", fixtureStore{}, 404},
 		{"GET", "/indexer/v1/fixture%2Funlisted/kills", fixtureStore{}, 404},
 		{"POST", tenantRoute + "/kills", fixtureStore{}, 405},
-		{"HEAD", tenantRoute + "/kills", fixtureStore{killsFn: func(string, pageQuery) ([]kill, error) { return nil, nil }}, 200},
+		{"HEAD", tenantRoute + "/kills", fixtureStore{killsFn: func(string, pageQuery) ([]kill, int64, error) { return nil, 0, nil }}, 200},
 	} {
 		h := routes(nil, testDataConfig(authNone), tt.store, nil)
 		if w := callRoute(h, tt.method, tt.path, ""); w.Code != tt.status {
@@ -172,9 +266,13 @@ func TestRejectBadQueriesBeforeReadingData(t *testing.T) {
 	h := routes(nil, testDataConfig(authNone), fixtureStore{}, nil)
 	for _, part := range []string{
 		"/characters?limit=0", "/characters?limit=101", "/characters?limit=x", "/characters?limit=1&limit=2",
-		"/characters?limit=", "/characters?offset=1", "/characters?cursor=%ZZ", "/characters?cursor=!!!",
-		"/characters?cursor=" + strings.Repeat("a", 513), "/characters?cursor=YmFk", "/characters?cursor=e30",
+		"/characters?limit=", "/characters?offset=1", "/characters?page=0", "/characters?page=10001",
+		"/characters?page=1&cursor=YmFk", "/characters?cursor=%ZZ", "/characters?cursor=!!!",
+		"/characters?cursor=" + strings.Repeat("a", 1025), "/characters?cursor=YmFk", "/characters?cursor=e30",
 		"/kills?sort=bogus", "/kills?dir=sideways", "/kills?solarSystemId=abc",
+		"/kills?killerId=abc", "/kills?victimId=abc",
+		"/kills?from=2030-01-02T00:00:00Z&to=2030-01-01T00:00:00Z",
+		"/kills?from=not-a-time", "/kills?to=not-a-time",
 		"/kills/by-solarsystem?from=2030-01-01", "/kills/by-solarsystem?to=tomorrow", "/kills/by-solarsystem?limit=1",
 		"/kills/by-solarsystem?from=2030-01-01T00:00:00.000000001Z",
 		"/kills/by-solarsystem?from=2030-01-02T00:00:00Z&to=2030-01-01T00:00:00Z",
@@ -192,11 +290,11 @@ func TestKillSortAndCursor(t *testing.T) {
 		{ID: "k1", KillID: "100", OccurredAt: occurred, SolarSystemID: "300001", KillerID: "11", VictimID: "12", LossType: "SHIP"},
 		{ID: "k2", KillID: "200", OccurredAt: occurred, SolarSystemID: "300002", KillerID: "13", VictimID: "14", LossType: "STRUCTURE"},
 	}
-	store := fixtureStore{killsFn: func(_ string, q pageQuery) ([]kill, error) {
+	store := fixtureStore{killsFn: func(_ string, q pageQuery) ([]kill, int64, error) {
 		if q.after.ID == "" {
-			return items, nil
+			return items, 2, nil
 		}
-		return items[1:], nil
+		return items[1:], 2, nil
 	}}
 	h := routes(nil, testDataConfig(authNone), store, nil)
 	for _, tc := range []struct{ sort, wantKey string }{
@@ -232,8 +330,28 @@ func TestBuildKillsQuerySQL(t *testing.T) {
 				limit: 25, filter: "300001", sortBy: sortBy, sortDir: sortDir,
 				after: cursor{ID: "k1", Key: "val", At: occurred.UnixMicro()},
 			})
-			if !strings.Contains(sql, "WITH page AS MATERIALIZED") || len(args) != 6 {
+			if !strings.Contains(sql, "WITH page AS MATERIALIZED") || len(args) != 13 {
 				t.Fatalf("unexpected kills query for %s %s: %d args\n%s", sortBy, sortDir, len(args), sql)
+			}
+		}
+	}
+}
+
+func TestBuildCharactersQuerySQL(t *testing.T) {
+	for _, sortBy := range []string{"id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "eveBalance"} {
+		for _, sortDir := range []string{"asc", "desc"} {
+			sql, args := buildCharactersQuery("stillness", pageQuery{
+				limit: 25, page: 2, sortBy: sortBy, sortDir: sortDir,
+				after: cursor{ID: "c1", ItemID: "10", Key: "1"},
+			})
+			wantArgs := 10
+			if sortBy == "id" {
+				wantArgs = 8
+			} else if sortBy == "assemblyCount" || sortBy == "killCount" {
+				wantArgs = 9
+			}
+			if !strings.Contains(sql, "assembly_counts") || len(args) != wantArgs {
+				t.Fatalf("unexpected characters query for %s %s: got %d want %d", sortBy, sortDir, len(args), wantArgs)
 			}
 		}
 	}

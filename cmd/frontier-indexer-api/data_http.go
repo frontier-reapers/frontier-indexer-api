@@ -6,23 +6,36 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
 	charactersPath = "/indexer/v1/{tenant}/characters"
+	assembliesPath = "/indexer/v1/{tenant}/assemblies"
 	tribesPath     = "/indexer/v1/{tenant}/tribes"
 	killsPath      = "/indexer/v1/{tenant}/kills"
 	bySystemPath   = "/indexer/v1/{tenant}/kills/by-solarsystem"
 )
 
+type characterEVE struct {
+	Balance   string `json:"balance"`
+	Decimals  int16  `json:"decimals"`
+	Symbol    string `json:"symbol"`
+	CoinCount int64  `json:"coinCount"`
+}
+
 type character struct {
-	ID        string  `json:"id"`
-	ObjectID  string  `json:"-"`
-	Name      *string `json:"name"`
-	TribeID   string  `json:"tribeId"`
-	TribeName *string `json:"tribeName"`
+	ID            string        `json:"id"`
+	ObjectID      string        `json:"-"`
+	Name          *string       `json:"name"`
+	TribeID       string        `json:"tribeId"`
+	TribeName     *string       `json:"tribeName"`
+	SuiAddress    string        `json:"suiAddress"`
+	AssemblyCount int64         `json:"assemblyCount"`
+	KillCount     int64         `json:"killCount"`
+	EVE           *characterEVE `json:"eve"`
 }
 
 type kill struct {
@@ -43,9 +56,10 @@ type systemCount struct {
 }
 
 type indexerStore interface {
-	characters(context.Context, string, pageQuery) ([]character, error)
+	characters(context.Context, string, pageQuery) ([]character, int64, error)
+	assemblies(context.Context, string, pageQuery) ([]assembly, int64, error)
 	tribeIDs(context.Context, string) ([]string, error)
-	kills(context.Context, string, pageQuery) ([]kill, error)
+	kills(context.Context, string, pageQuery) ([]kill, int64, error)
 	killsBySystem(context.Context, string, timeWindow) ([]systemCount, error)
 }
 
@@ -59,6 +73,7 @@ type dataAPI struct {
 func registerDataRoutes(mux *http.ServeMux, tenants map[string]struct{}, store indexerStore, cache *killCache, tribes *tribeResolver) {
 	a := dataAPI{store: store, cache: cache, tribes: tribes, tenants: tenants}
 	mux.HandleFunc(charactersPath, a.endpoint(a.characters))
+	mux.HandleFunc(assembliesPath, a.endpoint(a.assemblies))
 	mux.HandleFunc(tribesPath, a.endpoint(a.listTribes))
 	mux.HandleFunc(killsPath, a.endpoint(a.kills))
 	mux.HandleFunc(bySystemPath, a.endpoint(a.killsBySystem))
@@ -90,23 +105,23 @@ func (a dataAPI) characters(w http.ResponseWriter, r *http.Request, tenant strin
 		writeError(w, http.StatusBadRequest, "invalid_query")
 		return
 	}
-	items, err := a.store.characters(r.Context(), tenant, q)
+	items, total, err := a.store.characters(r.Context(), tenant, q)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "indexer_unavailable")
 		return
 	}
-	result := buildCharacterPage(r.Context(), a.tribes, tenant, q, items)
+	result := buildCharacterPage(r.Context(), a.tribes, tenant, q, items, total)
 	respondJSON(w, http.StatusOK, result)
 }
 
-func buildCharacterPage(ctx context.Context, resolver *tribeResolver, tenant string, q pageQuery, items []character) page[character] {
+func buildCharacterPage(ctx context.Context, resolver *tribeResolver, tenant string, q pageQuery, items []character, total int64) page[character] {
 	hasNext := len(items) > q.limit
 	visible := nonNil(items)
 	if hasNext {
 		visible = items[:q.limit]
 	}
 	enrichCharacters(ctx, resolver, nil, visible)
-	result := page[character]{Items: visible}
+	result := page[character]{Items: visible, Total: total}
 	if hasNext {
 		c := characterAnchor(visible[len(visible)-1], q)
 		c.Tenant, c.Kind, c.Filter = tenant, "characters", q.filter
@@ -138,16 +153,39 @@ func enrichCharacters(ctx context.Context, resolver *tribeResolver, known map[st
 
 func characterAnchor(c character, q pageQuery) cursor {
 	out := cursor{ID: c.ObjectID, ItemID: c.ID, TribeID: q.tribeID, Sort: q.sortBy, Dir: q.sortDir}
-	if q.sortBy == "name" {
+	setCharacterTextAnchor(&out, c, q.sortBy)
+	setCharacterNumericAnchor(&out, c, q.sortBy)
+	return out
+}
+
+func setCharacterTextAnchor(out *cursor, c character, sortBy string) {
+	switch sortBy {
+	case "name":
 		out.Null = c.Name == nil || strings.TrimSpace(*c.Name) == ""
 		if !out.Null {
 			out.Key = strings.ToLower(strings.TrimSpace(*c.Name))
 		}
-	} else if q.sortBy == "tribeId" {
+	case "tribeId":
 		out.Null = c.TribeID == ""
 		out.Key = c.TribeID
+	case "suiAddress":
+		out.Null = c.SuiAddress == ""
+		out.Key = strings.ToLower(c.SuiAddress)
 	}
-	return out
+}
+
+func setCharacterNumericAnchor(out *cursor, c character, sortBy string) {
+	switch sortBy {
+	case "assemblyCount":
+		out.Key = strconv.FormatInt(c.AssemblyCount, 10)
+	case "killCount":
+		out.Key = strconv.FormatInt(c.KillCount, 10)
+	case "eveBalance":
+		out.Null = c.EVE == nil
+		if !out.Null {
+			out.Key = c.EVE.Balance
+		}
+	}
 }
 
 func (a dataAPI) listTribes(w http.ResponseWriter, r *http.Request, tenant string) {
@@ -176,22 +214,24 @@ func sortedTribes(ids []string, names map[string]string) []tribe {
 		}
 		items = append(items, tribe{ID: id, Name: namePtr})
 	}
-	slices.SortFunc(items, func(a, b tribe) int {
-		aNull, bNull := a.Name == nil, b.Name == nil
-		if aNull != bNull {
-			if aNull {
-				return 1
-			}
-			return -1
-		}
-		if !aNull {
-			if d := cmp.Compare(strings.ToLower(*a.Name), strings.ToLower(*b.Name)); d != 0 {
-				return d
-			}
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
+	slices.SortFunc(items, compareTribes)
 	return items
+}
+
+func compareTribes(a, b tribe) int {
+	aNull, bNull := a.Name == nil, b.Name == nil
+	if aNull != bNull {
+		if aNull {
+			return 1
+		}
+		return -1
+	}
+	if !aNull {
+		if d := cmp.Compare(strings.ToLower(*a.Name), strings.ToLower(*b.Name)); d != 0 {
+			return d
+		}
+	}
+	return cmp.Compare(a.ID, b.ID)
 }
 
 func (a dataAPI) kills(w http.ResponseWriter, r *http.Request, tenant string) {
@@ -200,20 +240,23 @@ func (a dataAPI) kills(w http.ResponseWriter, r *http.Request, tenant string) {
 		writeError(w, http.StatusBadRequest, "invalid_query")
 		return
 	}
-	items, err := a.store.kills(r.Context(), tenant, q)
+	items, total, err := a.store.kills(r.Context(), tenant, q)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "indexer_unavailable")
 		return
 	}
-	respondJSON(w, http.StatusOK, buildKillPage(tenant, q, items))
+	respondJSON(w, http.StatusOK, buildKillPage(tenant, q, items, total))
 }
 
-func buildKillPage(tenant string, q pageQuery, items []kill) page[kill] {
-	result := page[kill]{Items: nonNil(items)}
+func buildKillPage(tenant string, q pageQuery, items []kill, total int64) page[kill] {
+	result := page[kill]{Items: nonNil(items), Total: total}
 	if len(items) > q.limit {
 		result.Items = items[:q.limit]
 		c := killAnchor(items[q.limit-1], q)
 		c.Tenant, c.Kind, c.Filter = tenant, "kills", q.filter
+		c.KillerID, c.VictimID = q.killerID, q.victimID
+		c.Killer, c.Victim = q.killer, q.victim
+		c.From, c.To = timeMicroOrZero(q.from), timeMicroOrZero(q.to)
 		encoded := c.encode()
 		result.NextCursor = &encoded
 	}
@@ -271,6 +314,7 @@ type systemKills struct {
 type page[T any] struct {
 	Items      []T     `json:"items"`
 	NextCursor *string `json:"nextCursor"`
+	Total      int64   `json:"total"`
 }
 
 func nonNil[T any](items []T) []T {
