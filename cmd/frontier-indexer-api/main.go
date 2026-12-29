@@ -3,10 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"maps"
+	"net"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -67,6 +72,46 @@ func main() {
 	}
 }
 
+func startupMessage(addr string, c config) string {
+	db := "disabled"
+	if c.databaseURL != "" {
+		db = "enabled"
+	}
+	cache := "disabled"
+	if c.killCacheSocket != "" {
+		cache = "enabled"
+	}
+	tenants := "none"
+	if len(c.tenants) > 0 {
+		tenants = strings.Join(slices.Sorted(maps.Keys(c.tenants)), ",")
+	}
+	return fmt.Sprintf("frontier-indexer-api listening on %s (auth=%s, db=%s, tenants=%s, cache=%s)", addr, c.provider, db, tenants, cache)
+}
+
+func serveServer(ctx context.Context, srv *http.Server, c config, logf func(string, ...any)) error {
+	ln, err := net.Listen("tcp", c.addr)
+	if err != nil {
+		return errors.New("API server stopped: check listener configuration and availability")
+	}
+	defer ln.Close()
+	if logf != nil {
+		logf("%s", startupMessage(ln.Addr().String(), c))
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = srv.Close()
+		case <-done:
+		}
+	}()
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return errors.New("API server stopped: check listener configuration and availability")
+	}
+	return nil
+}
+
 func serve(c config, v tokenVerifier) error {
 	var store indexerStore
 	if c.databaseURL != "" {
@@ -83,8 +128,5 @@ func serve(c config, v tokenVerifier) error {
 		defer client.Close()
 		cache = &killCache{backend: valkeyKillCache{client: client}}
 	}
-	if err := newServer(c, v, store, cache).ListenAndServe(); err != nil {
-		return errors.New("API server stopped: check listener configuration and availability")
-	}
-	return nil
+	return serveServer(context.Background(), newServer(c, v, store, cache), c, log.Printf)
 }

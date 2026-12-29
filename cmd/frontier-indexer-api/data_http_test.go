@@ -20,12 +20,19 @@ func testDataConfig(provider string) config {
 
 type fixtureStore struct {
 	charactersFn func(string, pageQuery) ([]character, error)
+	tribeIDsFn   func(string) ([]string, error)
 	killsFn      func(string, pageQuery) ([]kill, error)
 	systemsFn    func(string, timeWindow) ([]systemCount, error)
 }
 
 func (s fixtureStore) characters(_ context.Context, tenant string, q pageQuery) ([]character, error) {
 	return s.charactersFn(tenant, q)
+}
+func (s fixtureStore) tribeIDs(_ context.Context, tenant string) ([]string, error) {
+	if s.tribeIDsFn == nil {
+		return nil, nil
+	}
+	return s.tribeIDsFn(tenant)
 }
 func (s fixtureStore) kills(_ context.Context, tenant string, q pageQuery) ([]kill, error) {
 	return s.killsFn(tenant, q)
@@ -167,6 +174,7 @@ func TestRejectBadQueriesBeforeReadingData(t *testing.T) {
 		"/characters?limit=0", "/characters?limit=101", "/characters?limit=x", "/characters?limit=1&limit=2",
 		"/characters?limit=", "/characters?offset=1", "/characters?cursor=%ZZ", "/characters?cursor=!!!",
 		"/characters?cursor=" + strings.Repeat("a", 513), "/characters?cursor=YmFk", "/characters?cursor=e30",
+		"/kills?sort=bogus", "/kills?dir=sideways", "/kills?solarSystemId=abc",
 		"/kills/by-solarsystem?from=2030-01-01", "/kills/by-solarsystem?to=tomorrow", "/kills/by-solarsystem?limit=1",
 		"/kills/by-solarsystem?from=2030-01-01T00:00:00.000000001Z",
 		"/kills/by-solarsystem?from=2030-01-02T00:00:00Z&to=2030-01-01T00:00:00Z",
@@ -174,6 +182,59 @@ func TestRejectBadQueriesBeforeReadingData(t *testing.T) {
 	} {
 		if w := callRoute(h, "GET", tenantRoute+part, ""); w.Code != 400 {
 			t.Errorf("bad query accepted: %s (status %d)", part, w.Code)
+		}
+	}
+}
+
+func TestKillSortAndCursor(t *testing.T) {
+	occurred := time.Date(2030, 1, 1, 2, 3, 4, 0, time.UTC)
+	items := []kill{
+		{ID: "k1", KillID: "100", OccurredAt: occurred, SolarSystemID: "300001", KillerID: "11", VictimID: "12", LossType: "SHIP"},
+		{ID: "k2", KillID: "200", OccurredAt: occurred, SolarSystemID: "300002", KillerID: "13", VictimID: "14", LossType: "STRUCTURE"},
+	}
+	store := fixtureStore{killsFn: func(_ string, q pageQuery) ([]kill, error) {
+		if q.after.ID == "" {
+			return items, nil
+		}
+		return items[1:], nil
+	}}
+	h := routes(nil, testDataConfig(authNone), store, nil)
+	for _, tc := range []struct{ sort, wantKey string }{
+		{"solarSystemId", "300001"},
+		{"killerId", "11"},
+		{"victimId", "12"},
+		{"lossType", "SHIP"},
+		{"killId", "100"},
+	} {
+		path := tenantRoute + "/kills?limit=1&sort=" + tc.sort + "&dir=asc"
+		first := readResult[page[kill]](t, callRoute(h, "GET", path, ""))
+		if first.NextCursor == nil {
+			t.Fatalf("sort=%s missing cursor", tc.sort)
+		}
+		c, err := decodeCursor(*first.NextCursor, "fixture", "kills")
+		if err != nil || c.Key != tc.wantKey || c.Sort != tc.sort || c.Dir != "asc" {
+			t.Fatalf("sort=%s bad cursor %+v err=%v", tc.sort, c, err)
+		}
+		if w := callRoute(h, "GET", path+"&cursor="+*first.NextCursor, ""); w.Code != 200 {
+			t.Fatalf("sort=%s valid cursor rejected: %d", tc.sort, w.Code)
+		}
+		if w := callRoute(h, "GET", tenantRoute+"/kills?limit=1&sort="+tc.sort+"&dir=desc&cursor="+*first.NextCursor, ""); w.Code != 400 {
+			t.Fatalf("sort=%s mismatched dir cursor accepted: %d", tc.sort, w.Code)
+		}
+	}
+}
+
+func TestBuildKillsQuerySQL(t *testing.T) {
+	occurred := time.Date(2030, 1, 1, 2, 3, 4, 0, time.UTC)
+	for _, sortBy := range []string{"occurredAt", "solarSystemId", "killerId", "victimId", "lossType", "killId"} {
+		for _, sortDir := range []string{"asc", "desc"} {
+			sql, args := buildKillsQuery("stillness", pageQuery{
+				limit: 25, filter: "300001", sortBy: sortBy, sortDir: sortDir,
+				after: cursor{ID: "k1", Key: "val", At: occurred.UnixMicro()},
+			})
+			if !strings.Contains(sql, "WITH page AS MATERIALIZED") || len(args) != 6 {
+				t.Fatalf("unexpected kills query for %s %s: %d args\n%s", sortBy, sortDir, len(args), sql)
+			}
 		}
 	}
 }

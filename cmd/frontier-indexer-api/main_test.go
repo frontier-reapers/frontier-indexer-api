@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"net"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestProviderConfiguration(t *testing.T) {
@@ -98,5 +102,69 @@ func TestCORSOriginConfiguration(t *testing.T) {
 	want := []string{"https://app.example.invalid", "http://localhost:5173", "http://[::1]:3000"}
 	if err != nil || !slices.Equal(origins, want) {
 		t.Fatalf("origins = %v, error %v", origins, err)
+	}
+}
+
+func TestStartupMessage(t *testing.T) {
+	minimal := startupMessage("127.0.0.1:8080", config{provider: authNone})
+	wantMinimal := "frontier-indexer-api listening on 127.0.0.1:8080 (auth=none, db=disabled, tenants=none, cache=disabled)"
+	if minimal != wantMinimal {
+		t.Fatalf("got %q, want %q", minimal, wantMinimal)
+	}
+
+	dsn := "postgres://fixture-user:fixture-secret@127.0.0.1:5432/frontier"
+	secret := "super-secret-client-value"
+	socket := "/run/private/kill-cache.sock"
+	full := startupMessage("127.0.0.1:9090", config{
+		provider:        authJWT,
+		databaseURL:     dsn,
+		clientSecret:    secret,
+		killCacheSocket: socket,
+		tenants: map[string]struct{}{
+			"stillness": {},
+			"alpha":     {},
+		},
+	})
+	wantFull := "frontier-indexer-api listening on 127.0.0.1:9090 (auth=jwt, db=enabled, tenants=alpha,stillness, cache=enabled)"
+	if full != wantFull {
+		t.Fatalf("got %q, want %q", full, wantFull)
+	}
+	for _, forbidden := range []string{dsn, "fixture-secret", secret, socket} {
+		if strings.Contains(full, forbidden) {
+			t.Errorf("startup message leaked %q: %q", forbidden, full)
+		}
+	}
+}
+
+func TestServeServerLogsListeningAndStops(t *testing.T) {
+	c := config{addr: "127.0.0.1:0", provider: authNone}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	logged := make(chan string, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- serveServer(ctx, newServer(c, nil, nil, nil), c, func(format string, args ...any) {
+			logged <- fmt.Sprintf(format, args...)
+		})
+	}()
+
+	select {
+	case msg := <-logged:
+		if !strings.Contains(msg, "frontier-indexer-api listening on 127.0.0.1:") || !strings.Contains(msg, "auth=none") {
+			t.Fatalf("unexpected startup message: %q", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for listening log")
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("serveServer returned unexpected error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for serveServer to stop")
 	}
 }

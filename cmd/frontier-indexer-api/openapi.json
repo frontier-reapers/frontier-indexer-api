@@ -25,10 +25,34 @@
       "get": {
         "operationId": "listCharacters",
         "summary": "List indexed characters",
-        "description": "Ordered by character ID as a string, with a stable tie-breaker. Names reflect current indexed metadata and may be null. Wallet addresses are not included.",
-        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Limit"}, {"$ref": "#/components/parameters/Cursor"}, {"name": "q", "in": "query", "description": "Case-insensitive literal name match or exact character ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}}],
+        "description": "Sorted by character ID, name, or tribe ID (nulls last) with a stable tie-breaker. Names reflect current indexed metadata and may be null; tribe names are enriched from the World API. Wallet addresses are not included.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"name": "q", "in": "query", "description": "Case-insensitive literal name match or exact character ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "tribeId", "in": "query", "description": "Exact numeric tribe ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "sort", "in": "query", "description": "Sort field. Defaults to id.", "schema": {"type": "string", "enum": ["id", "name", "tribeId"], "default": "id"}},
+          {"name": "dir", "in": "query", "description": "Sort direction. Defaults to asc.", "schema": {"type": "string", "enum": ["asc", "desc"], "default": "asc"}}
+        ],
         "responses": {
           "200": {"description": "Character page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CharacterPage"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/UnknownTenant"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/tribes": {
+      "get": {
+        "operationId": "listTribes",
+        "summary": "List indexed tribes with cached World API names",
+        "description": "Distinct tribe IDs observed for the tenant, enriched with cached names from the World API /v2/tribes/{id} endpoint.",
+        "parameters": [{"$ref": "#/components/parameters/Tenant"}],
+        "responses": {
+          "200": {"description": "Tribe list", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TribeList"}}}},
           "400": {"$ref": "#/components/responses/BadQuery"},
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
@@ -41,8 +65,15 @@
       "get": {
         "operationId": "listKills",
         "summary": "List indexed killmails",
-        "description": "Newest first, then by Sui object ID descending. Paginate through retained history. Participant names reflect current character metadata and may be null, including for non-character entities.",
-        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Limit"}, {"$ref": "#/components/parameters/Cursor"}, {"name": "solarSystemId", "in": "query", "description": "Exact solar system ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}}],
+        "description": "Sorted by native killmail key with Sui object ID tie-breaker. Defaults to newest first (occurredAt desc). Paginate through retained history. Participant names reflect current character metadata and may be null, including for non-character entities.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"name": "solarSystemId", "in": "query", "description": "Exact solar system ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "sort", "in": "query", "description": "Sort field. Defaults to occurredAt.", "schema": {"type": "string", "enum": ["occurredAt", "solarSystemId", "killerId", "victimId", "lossType", "killId"], "default": "occurredAt"}},
+          {"name": "dir", "in": "query", "description": "Sort direction. Defaults to desc.", "schema": {"type": "string", "enum": ["asc", "desc"], "default": "desc"}}
+        ],
         "responses": {
           "200": {"description": "Killmail page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/KillPage"}}}},
           "400": {"$ref": "#/components/responses/BadQuery"},
@@ -92,11 +123,25 @@
     "schemas": {
       "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}},
       "Character": {
-        "type": "object", "required": ["id", "name", "tribeId"],
+        "type": "object", "required": ["id", "name", "tribeId", "tribeName"],
         "properties": {
           "id": {"type": "string", "description": "Tenant-scoped character item ID."},
           "name": {"type": ["string", "null"]},
-          "tribeId": {"type": "string"}
+          "tribeId": {"type": "string"},
+          "tribeName": {"type": ["string", "null"], "description": "Cached display name from the World API, or null when unavailable."}
+        }
+      },
+      "Tribe": {
+        "type": "object", "required": ["id", "name"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": ["string", "null"]}
+        }
+      },
+      "TribeList": {
+        "type": "object", "required": ["items"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/Tribe"}}
         }
       },
       "CharacterPage": {

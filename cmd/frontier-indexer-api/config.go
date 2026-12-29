@@ -9,16 +9,17 @@ import (
 )
 
 const (
-	authJWT           = "jwt"
-	authIntrospection = "introspection"
-	authNone          = "none"
+	authJWT            = "jwt"
+	authIntrospection  = "introspection"
+	authNone           = "none"
+	defaultWorldAPIURL = "https://world-api-stillness.live.pub.evefrontier.com/v2"
 )
 
 type config struct {
 	addr, provider, audience, issuer, jwksURL string
 	endpoint, clientID, clientSecret          string
 	origins                                   []string
-	databaseURL, killCacheSocket              string
+	databaseURL, killCacheSocket, worldAPIURL string
 	tenants                                   map[string]struct{}
 }
 
@@ -56,7 +57,22 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if c.killCacheSocket != "" && (!strings.HasPrefix(c.killCacheSocket, "/") || c.databaseURL == "") {
 		return config{}, errors.New("KILL_CACHE_SOCKET requires an absolute Unix socket path and an indexer database")
 	}
+	c.worldAPIURL, err = resolveWorldAPIURL(getenv("WORLD_API_BASE_URL"))
+	if err != nil {
+		return config{}, err
+	}
 	return c, nil
+}
+
+func resolveWorldAPIURL(raw string) (string, error) {
+	url := strings.TrimRight(raw, "/")
+	if url == "" {
+		url = defaultWorldAPIURL
+	}
+	if !httpsURL(url) {
+		return "", errors.New("WORLD_API_BASE_URL must be an absolute HTTPS URL without credentials, query, or fragment")
+	}
+	return url, nil
 }
 
 var tenantSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
