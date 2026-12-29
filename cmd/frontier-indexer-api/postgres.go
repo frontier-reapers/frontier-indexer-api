@@ -85,26 +85,11 @@ type characterRow struct {
 	AssemblyCount int64
 	KillCount     int64
 	LossCount     int64
+	ManifestCount int64
 	EVEBalance    *string
 	EVEDecimals   *int16
 	EVESymbol     *string
 	EVECoinCount  int64
-}
-
-type tribeIDRow struct {
-	ID string
-}
-
-func (db *postgresStore) tribeIDs(ctx context.Context, tenant string) ([]string, error) {
-	rows, err := queryRows[tribeIDRow](ctx, db, tribeIDsSQL, tenant)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, len(rows))
-	for i, row := range rows {
-		ids[i] = row.ID
-	}
-	return ids, nil
 }
 
 func (db *postgresStore) characters(ctx context.Context, tenant string, q pageQuery) ([]character, int64, error) {
@@ -131,15 +116,19 @@ func (r characterRow) toCharacter() character {
 		AssemblyCount: r.AssemblyCount,
 		KillCount:     r.KillCount,
 		LossCount:     r.LossCount,
+		ManifestCount: r.ManifestCount,
 		EVE:           buildCharacterEVE(r.EVEBalance, r.EVEDecimals, r.EVESymbol, r.EVECoinCount),
 	}
 }
+
+// Matches currency::EVE::DECIMALS (SCALE = 10^9) in evefrontier/world-contracts.
+const defaultEVEDecimals int16 = 9
 
 func buildCharacterEVE(balance *string, decimals *int16, symbol *string, count int64) *characterEVE {
 	if count <= 0 || balance == nil {
 		return nil
 	}
-	var dec int16
+	dec := defaultEVEDecimals
 	if decimals != nil {
 		dec = *decimals
 	}
@@ -187,6 +176,21 @@ WITH assembly_counts AS (
     FROM indexer.killmails
     WHERE tenant = $1
     GROUP BY victim_id
+), manifest_counts AS (
+    SELECT char_entity_id, count(DISTINCT manifest_id)::bigint AS manifest_count
+    FROM (
+        SELECT oc.id AS char_entity_id, cap.manifest_id
+        FROM indexer.entities AS oc
+        JOIN indexer.character_identities AS oci ON oci.entity_id = oc.id
+        JOIN indexer.manifest_caps AS cap ON cap.owner_address = oci.owner_address
+        JOIN indexer.manifests AS m ON m.id = cap.manifest_id
+        WHERE oc.tenant = $1 AND oci.owner_address <> ''
+        UNION ALL
+        SELECT mc.character_id AS char_entity_id, mc.manifest_id
+        FROM indexer.manifest_characters AS mc
+        JOIN indexer.manifests AS m ON m.id = mc.manifest_id
+    ) AS mu
+    GROUP BY char_entity_id
 ), eve_meta AS (
     SELECT decimals, symbol
     FROM indexer.eve_currency
@@ -198,7 +202,7 @@ WITH assembly_counts AS (
     GROUP BY owner_address
 )
 SELECT e.item_id, e.id, NULLIF(btrim(m.name), ''), c.tribe_id, c.owner_address,
-       COALESCE(acnt.assembly_count, 0), COALESCE(kcnt.kill_count, 0), COALESCE(lcnt.loss_count, 0),
+       COALESCE(acnt.assembly_count, 0), COALESCE(kcnt.kill_count, 0), COALESCE(lcnt.loss_count, 0), COALESCE(mncnt.manifest_count, 0),
        eb.balance_text, em.decimals, em.symbol, COALESCE(eb.coin_count, 0)
 FROM indexer.character_identities AS c
 JOIN indexer.entities AS e ON e.id = c.entity_id
@@ -206,6 +210,7 @@ LEFT JOIN indexer.entity_metadata AS m ON m.entity_id = e.id
 LEFT JOIN assembly_counts AS acnt ON acnt.char_entity_id = e.id
 LEFT JOIN kill_counts AS kcnt ON kcnt.killer_id = e.item_id
 LEFT JOIN loss_counts AS lcnt ON lcnt.victim_id = e.item_id
+LEFT JOIN manifest_counts AS mncnt ON mncnt.char_entity_id = e.id
 LEFT JOIN eve_balances AS eb ON eb.owner_address = c.owner_address
 LEFT JOIN eve_meta AS em ON true` + characterFilterWhere + `
   AND (NOT $6::boolean OR ` + order.after + `)
@@ -219,7 +224,7 @@ func appendCharacterCursorArgs(args []any, sortBy string, after cursor) []any {
 	switch sortBy {
 	case "id":
 		return args
-	case "assemblyCount", "killCount", "lossCount":
+	case "assemblyCount", "killCount", "lossCount", "manifestCount":
 		return append(args, defaultIfEmpty(after.Key, "0"))
 	case "eveBalance":
 		return append(args, defaultIfEmpty(after.Key, "0"), after.Null)
@@ -248,6 +253,8 @@ func characterOrderSQL(sortBy, sortDir string) orderClause {
 		return directOrder("COALESCE(kcnt.kill_count, 0)", "bigint", dir, op)
 	case "lossCount":
 		return directOrder("COALESCE(lcnt.loss_count, 0)", "bigint", dir, op)
+	case "manifestCount":
+		return directOrder("COALESCE(mncnt.manifest_count, 0)", "bigint", dir, op)
 	case "eveBalance":
 		return nullLastOrder("(eb.balance_num IS NULL)", "COALESCE(eb.balance_num, 0)", "numeric", dir, op)
 	default:
@@ -300,7 +307,17 @@ WHERE tenant = $1
         AND strpos(lower(vm.name), lower($6)) > 0
   ))
   AND ($7::timestamptz IS NULL OR occurred_at >= $7)
-  AND ($8::timestamptz IS NULL OR occurred_at <= $8)`
+  AND ($8::timestamptz IS NULL OR occurred_at <= $8)
+  AND ($9::varchar = '' OR EXISTS (
+      SELECT 1 FROM indexer.entities AS kte
+      JOIN indexer.character_identities AS ktc ON ktc.entity_id = kte.id
+      WHERE kte.tenant = $1 AND kte.item_id = killmails.killer_id AND ktc.tribe_id = $9
+  ))
+  AND ($10::varchar = '' OR EXISTS (
+      SELECT 1 FROM indexer.entities AS vte
+      JOIN indexer.character_identities AS vtc ON vtc.entity_id = vte.id
+      WHERE vte.tenant = $1 AND vte.item_id = killmails.victim_id AND vtc.tribe_id = $10
+  ))`
 
 type killRow struct {
 	ID               string
@@ -357,7 +374,7 @@ func (db *postgresStore) kills(ctx context.Context, tenant string, q pageQuery) 
 
 func buildKillsCountQuery(tenant string, q pageQuery) (string, []any) {
 	statement := `SELECT count(*)::bigint FROM indexer.killmails` + killFilterWhere
-	return statement, []any{tenant, q.filter, q.killerID, q.victimID, q.killer, q.victim, q.from, q.to}
+	return statement, []any{tenant, q.filter, q.killerID, q.victimID, q.killer, q.victim, q.from, q.to, q.killerTribeID, q.victimTribeID}
 }
 
 func buildKillsQuery(tenant string, q pageQuery) (string, []any) {
@@ -371,9 +388,9 @@ func buildKillsQuery(tenant string, q pageQuery) (string, []any) {
 WITH page AS MATERIALIZED (
     SELECT id, kill_id, occurred_at, solar_system_id, loss_type, killer_id, victim_id
     FROM indexer.killmails` + killFilterWhere + `
-      AND (NOT $11::boolean OR (` + col + `, id) ` + op + ` ($12::` + cast + `, $13::varchar))
+      AND (NOT $13::boolean OR (` + col + `, id) ` + op + ` ($14::` + cast + `, $15::varchar))
     ORDER BY ` + col + ` ` + dir + `, id ` + dir + `
-    LIMIT $9 OFFSET $10
+    LIMIT $11 OFFSET $12
 ), page_bounds AS (
     SELECT min(occurred_at) - INTERVAL '5 seconds' AS min_at,
            max(occurred_at) + INTERVAL '30 seconds' AS max_at
@@ -428,7 +445,7 @@ LEFT JOIN linked_assemblies AS la ON la.kill_record_id = p.id
 LEFT JOIN assembly_names AS an ON an.entity_id = la.assembly_object_id
 ORDER BY p.` + col + ` ` + dir + `, p.id ` + dir
 	args := []any{
-		tenant, q.filter, q.killerID, q.victimID, q.killer, q.victim, q.from, q.to,
+		tenant, q.filter, q.killerID, q.victimID, q.killer, q.victim, q.from, q.to, q.killerTribeID, q.victimTribeID,
 		q.limit + 1, pageOffset(q), hasCursor, cursorVal, q.after.ID,
 	}
 	return statement, args
@@ -465,14 +482,6 @@ func killOrderColumn(sortBy string) (string, string) {
 func (db *postgresStore) killsBySystem(ctx context.Context, tenant string, window timeWindow) ([]systemCount, error) {
 	return queryRows[systemCount](ctx, db, killsBySystemSQL, tenant, window.from, window.to)
 }
-
-const tribeIDsSQL = `
-SELECT DISTINCT c.tribe_id
-FROM indexer.character_identities AS c
-JOIN indexer.entities AS e ON e.id = c.entity_id
-WHERE e.tenant = $1 AND c.tribe_id <> ''
-ORDER BY c.tribe_id
-LIMIT 500`
 
 const killsBySystemSQL = `
 SELECT solar_system_id, count(*) AS kill_count

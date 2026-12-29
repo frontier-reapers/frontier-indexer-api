@@ -19,16 +19,26 @@ func testDataConfig(provider string) config {
 }
 
 type fixtureStore struct {
-	charactersFn     func(string, pageQuery) ([]character, int64, error)
-	assembliesFn     func(string, pageQuery) ([]assembly, int64, error)
-	assemblyDetailFn func(string, string) (*assemblyDetail, error)
-	tribeIDsFn       func(string) ([]string, error)
-	killsFn          func(string, pageQuery) ([]kill, int64, error)
-	systemsFn        func(string, timeWindow) ([]systemCount, error)
+	charactersFn      func(string, pageQuery) ([]character, int64, error)
+	characterDetailFn func(string, string) (*characterDetail, error)
+	assembliesFn      func(string, pageQuery) ([]assembly, int64, error)
+	assemblyDetailFn  func(string, string) (*assemblyDetail, error)
+	manifestsFn       func(string, pageQuery) ([]manifest, int64, error)
+	manifestDetailFn  func(string, string) (*manifestDetail, error)
+	tribesFn          func(string, pageQuery) ([]tribe, int64, error)
+	tribeDetailFn     func(string, string) (*tribeDetail, error)
+	killsFn           func(string, pageQuery) ([]kill, int64, error)
+	systemsFn         func(string, timeWindow) ([]systemCount, error)
 }
 
 func (s fixtureStore) characters(_ context.Context, tenant string, q pageQuery) ([]character, int64, error) {
 	return s.charactersFn(tenant, q)
+}
+func (s fixtureStore) characterDetail(_ context.Context, tenant, id string) (*characterDetail, error) {
+	if s.characterDetailFn == nil {
+		return nil, errNotFound
+	}
+	return s.characterDetailFn(tenant, id)
 }
 func (s fixtureStore) assemblies(_ context.Context, tenant string, q pageQuery) ([]assembly, int64, error) {
 	if s.assembliesFn == nil {
@@ -42,11 +52,29 @@ func (s fixtureStore) assemblyDetail(_ context.Context, tenant, id string) (*ass
 	}
 	return s.assemblyDetailFn(tenant, id)
 }
-func (s fixtureStore) tribeIDs(_ context.Context, tenant string) ([]string, error) {
-	if s.tribeIDsFn == nil {
-		return nil, nil
+func (s fixtureStore) manifests(_ context.Context, tenant string, q pageQuery) ([]manifest, int64, error) {
+	if s.manifestsFn == nil {
+		return nil, 0, nil
 	}
-	return s.tribeIDsFn(tenant)
+	return s.manifestsFn(tenant, q)
+}
+func (s fixtureStore) manifestDetail(_ context.Context, tenant, id string) (*manifestDetail, error) {
+	if s.manifestDetailFn == nil {
+		return nil, errNotFound
+	}
+	return s.manifestDetailFn(tenant, id)
+}
+func (s fixtureStore) tribes(_ context.Context, tenant string, q pageQuery) ([]tribe, int64, error) {
+	if s.tribesFn == nil {
+		return nil, 0, nil
+	}
+	return s.tribesFn(tenant, q)
+}
+func (s fixtureStore) tribeDetail(_ context.Context, tenant, id string) (*tribeDetail, error) {
+	if s.tribeDetailFn == nil {
+		return nil, errNotFound
+	}
+	return s.tribeDetailFn(tenant, id)
 }
 func (s fixtureStore) kills(_ context.Context, tenant string, q pageQuery) ([]kill, int64, error) {
 	return s.killsFn(tenant, q)
@@ -106,7 +134,7 @@ func assertFirstCharacterPage(t *testing.T, first page[character]) {
 
 func assertForeignCursorRejected(t *testing.T, h http.Handler, cur string) {
 	t.Helper()
-	for _, target := range []string{"/indexer/v1/other/characters", tenantRoute + "/kills", tenantRoute + "/assemblies"} {
+	for _, target := range []string{"/indexer/v1/other/characters", tenantRoute + "/kills", tenantRoute + "/assemblies", tenantRoute + "/manifests"} {
 		if w := callRoute(h, "GET", target+"?cursor="+cur, ""); w.Code != 400 {
 			t.Errorf("foreign cursor accepted for %s: %d", target, w.Code)
 		}
@@ -148,6 +176,7 @@ func TestCharacterSortAndAnchors(t *testing.T) {
 		{"assemblyCount", "4"},
 		{"killCount", "9"},
 		{"lossCount", "2"},
+		{"manifestCount", "0"},
 		{"eveBalance", "2500"},
 	} {
 		path := tenantRoute + "/characters?limit=1&sort=" + tc.sort + "&dir=desc"
@@ -246,7 +275,7 @@ func TestSystemsWindow(t *testing.T) {
 }
 
 func TestDataRoutesProtectTenantAndMethod(t *testing.T) {
-	for _, path := range []string{"/characters", "/assemblies", "/kills", "/kills/by-solarsystem"} {
+	for _, path := range []string{"/characters", "/assemblies", "/manifests", "/tribes", "/kills", "/kills/by-solarsystem"} {
 		h := routes(nil, testDataConfig(authJWT), fixtureStore{}, nil)
 		if w := callRoute(h, "GET", tenantRoute+path, ""); w.Code != 401 {
 			t.Errorf("unprotected route %s: %d", path, w.Code)
@@ -338,7 +367,7 @@ func TestBuildKillsQuerySQL(t *testing.T) {
 				limit: 25, filter: "300001", sortBy: sortBy, sortDir: sortDir,
 				after: cursor{ID: "k1", Key: "val", At: occurred.UnixMicro()},
 			})
-			if !strings.Contains(sql, "WITH page AS MATERIALIZED") || !strings.Contains(sql, "linked_assemblies") || len(args) != 13 {
+			if !strings.Contains(sql, "WITH page AS MATERIALIZED") || !strings.Contains(sql, "linked_assemblies") || len(args) != 15 {
 				t.Fatalf("unexpected kills query for %s %s: %d args\n%s", sortBy, sortDir, len(args), sql)
 			}
 		}
@@ -350,34 +379,49 @@ func TestBuildKillsQuerySQL(t *testing.T) {
 	}
 }
 
+func assertCharacterEVEFallback(t *testing.T, bal string) {
+	t.Helper()
+	fallbackEVE := buildCharacterEVE(&bal, nil, nil, 1)
+	if fallbackEVE == nil || fallbackEVE.Decimals != 9 || fallbackEVE.Symbol != "EVE" {
+		t.Fatalf("unexpected default EVE metadata: %+v", fallbackEVE)
+	}
+}
+
 func TestCharacterAndCountHelpers(t *testing.T) {
 	bal, sym, dec := "1000", "EVE", int16(2)
 	c := (characterRow{ID: "11", ObjectID: "o1", KillCount: 3, LossCount: 1, EVEBalance: &bal, EVEDecimals: &dec, EVESymbol: &sym, EVECoinCount: 1}).toCharacter()
-	if c.LossCount != 1 || c.EVE == nil || c.EVE.Symbol != "EVE" || buildCharacterEVE(nil, nil, nil, 0) != nil {
+	if c.LossCount != 1 || c.EVE == nil || c.EVE.Symbol != "EVE" || c.EVE.Decimals != 2 || buildCharacterEVE(nil, nil, nil, 0) != nil {
 		t.Fatalf("unexpected character row conversion: %+v", c)
 	}
+	assertCharacterEVEFallback(t, bal)
 	if cs, ca := buildCharactersCountQuery("stillness", pageQuery{}); !strings.Contains(cs, "count(*)") || len(ca) != 3 {
 		t.Fatalf("unexpected characters count query: %d args", len(ca))
 	}
-	if ks, ka := buildKillsCountQuery("stillness", pageQuery{}); !strings.Contains(ks, "count(*)") || len(ka) != 8 {
+	if ks, ka := buildKillsCountQuery("stillness", pageQuery{}); !strings.Contains(ks, "count(*)") || len(ka) != 10 {
 		t.Fatalf("unexpected kills count query: %d args", len(ka))
 	}
 }
 
+func expectedCharacterQueryArgs(sortBy string) int {
+	switch sortBy {
+	case "id":
+		return 8
+	case "assemblyCount", "killCount", "lossCount", "manifestCount":
+		return 9
+	default:
+		return 10
+	}
+}
+
 func TestBuildCharactersQuerySQL(t *testing.T) {
-	for _, sortBy := range []string{"id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "lossCount", "eveBalance"} {
+	for _, sortBy := range []string{"id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "lossCount", "manifestCount", "eveBalance"} {
 		for _, sortDir := range []string{"asc", "desc"} {
 			sql, args := buildCharactersQuery("stillness", pageQuery{
 				limit: 25, page: 2, sortBy: sortBy, sortDir: sortDir,
 				after: cursor{ID: "c1", ItemID: "10", Key: "1"},
 			})
-			wantArgs := 10
-			if sortBy == "id" {
-				wantArgs = 8
-			} else if sortBy == "assemblyCount" || sortBy == "killCount" || sortBy == "lossCount" {
-				wantArgs = 9
-			}
-			if !strings.Contains(sql, "loss_counts") || len(args) != wantArgs {
+			wantArgs := expectedCharacterQueryArgs(sortBy)
+			if !strings.Contains(sql, "loss_counts") || !strings.Contains(sql, "manifest_counts") || len(args) != wantArgs {
 				t.Fatalf("unexpected characters query for %s %s: got %d want %d", sortBy, sortDir, len(args), wantArgs)
 			}
 		}

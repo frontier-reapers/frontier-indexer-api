@@ -23,45 +23,53 @@ const (
 )
 
 type pageQuery struct {
-	limit    int
-	page     int
-	after    cursor
-	filter   string
-	tribeID  string
-	killerID string
-	victimID string
-	killer   string
-	victim   string
-	from     *time.Time
-	to       *time.Time
-	ownerID  string
-	owner    string
-	online   *bool
-	sortBy   string
-	sortDir  string
+	limit         int
+	page          int
+	after         cursor
+	filter        string
+	tribeID       string
+	killerID      string
+	victimID      string
+	killerTribeID string
+	victimTribeID string
+	killer        string
+	victim        string
+	from          *time.Time
+	to            *time.Time
+	ownerID       string
+	owner         string
+	memberID      string
+	characterID   string
+	online        *bool
+	sortBy        string
+	sortDir       string
 }
 
 type cursor struct {
-	Tenant   string `json:"tenant"`
-	Kind     string `json:"kind"`
-	Filter   string `json:"filter,omitempty"`
-	TribeID  string `json:"tribeId,omitempty"`
-	KillerID string `json:"killerId,omitempty"`
-	VictimID string `json:"victimId,omitempty"`
-	Killer   string `json:"killer,omitempty"`
-	Victim   string `json:"victim,omitempty"`
-	From     int64  `json:"from,omitempty"`
-	To       int64  `json:"to,omitempty"`
-	OwnerID  string `json:"ownerId,omitempty"`
-	Owner    string `json:"owner,omitempty"`
-	Online   *bool  `json:"online,omitempty"`
-	Sort     string `json:"sort,omitempty"`
-	Dir      string `json:"dir,omitempty"`
-	Key      string `json:"key,omitempty"`
-	Null     bool   `json:"null,omitempty"`
-	ID       string `json:"id"`
-	ItemID   string `json:"itemId,omitempty"`
-	At       int64  `json:"at,omitempty"` // Unix microseconds, matching PostgreSQL timestamptz precision.
+	Tenant        string `json:"tenant"`
+	Kind          string `json:"kind"`
+	Filter        string `json:"filter,omitempty"`
+	TribeID       string `json:"tribeId,omitempty"`
+	KillerID      string `json:"killerId,omitempty"`
+	VictimID      string `json:"victimId,omitempty"`
+	KillerTribeID string `json:"killerTribeId,omitempty"`
+	VictimTribeID string `json:"victimTribeId,omitempty"`
+	Killer        string `json:"killer,omitempty"`
+	Victim        string `json:"victim,omitempty"`
+	From          int64  `json:"from,omitempty"`
+	To            int64  `json:"to,omitempty"`
+	OwnerID       string `json:"ownerId,omitempty"`
+	Owner         string `json:"owner,omitempty"`
+	MemberID      string `json:"memberId,omitempty"`
+	CharacterID   string `json:"characterId,omitempty"`
+	Online        *bool  `json:"online,omitempty"`
+	Sort          string `json:"sort,omitempty"`
+	Dir           string `json:"dir,omitempty"`
+	Key           string `json:"key,omitempty"`
+	Null          bool   `json:"null,omitempty"`
+	ID            string `json:"id"`
+	ItemID        string `json:"itemId,omitempty"`
+	At            int64  `json:"at,omitempty"` // Unix microseconds, matching PostgreSQL timestamptz precision.
 }
 
 func (c cursor) encode() string {
@@ -75,6 +83,10 @@ func parsePage(raw, tenant, kind string) (pageQuery, error) {
 		return parseCharacterPage(raw, tenant)
 	case "assemblies":
 		return parseAssemblyPage(raw, tenant)
+	case "manifests":
+		return parseManifestPage(raw, tenant)
+	case "tribes":
+		return parseTribePage(raw, tenant)
 	default:
 		return parseKillPage(raw, tenant)
 	}
@@ -109,7 +121,7 @@ func applyCursor(values url.Values, tenant, kind string, q pageQuery, match func
 }
 
 func parseKillPage(raw, tenant string) (pageQuery, error) {
-	values, err := readQuery(raw, "limit", "page", "cursor", "solarSystemId", "killerId", "victimId", "killer", "victim", "from", "to", "sort", "dir")
+	values, err := readQuery(raw, "limit", "page", "cursor", "solarSystemId", "killerId", "victimId", "killerTribeId", "victimTribeId", "killer", "victim", "from", "to", "sort", "dir")
 	if err != nil {
 		return pageQuery{}, err
 	}
@@ -146,6 +158,12 @@ func parseKillFilterValues(values url.Values, q pageQuery) (pageQuery, error) {
 		return pageQuery{}, err
 	}
 	if q.victimID, err = parseOptionalID(values, "victimId"); err != nil {
+		return pageQuery{}, err
+	}
+	if q.killerTribeID, err = parseOptionalID(values, "killerTribeId"); err != nil {
+		return pageQuery{}, err
+	}
+	if q.victimTribeID, err = parseOptionalID(values, "victimTribeId"); err != nil {
 		return pageQuery{}, err
 	}
 	if q.killer, err = parseOptionalText(values, "killer"); err != nil {
@@ -256,6 +274,82 @@ func parseAssemblyFilterValues(values url.Values, q pageQuery) (pageQuery, error
 	return q, nil
 }
 
+func parseManifestPage(raw, tenant string) (pageQuery, error) {
+	values, err := readQuery(raw, "limit", "page", "cursor", "q", "ownerId", "owner", "tribeId", "memberId", "characterId", "sort", "dir")
+	if err != nil {
+		return pageQuery{}, err
+	}
+	limit, pageNum, err := parsePaging(values)
+	if err != nil {
+		return pageQuery{}, err
+	}
+	q, err := parseManifestFilters(values, limit, pageNum)
+	if err != nil {
+		return pageQuery{}, err
+	}
+	return applyCursor(values, tenant, "manifests", q, cursorMatchesManifestQuery)
+}
+
+func parseManifestFilters(values url.Values, limit, pageNum int) (pageQuery, error) {
+	q := pageQuery{
+		limit:   limit,
+		page:    pageNum,
+		sortBy:  defaultIfEmpty(values.Get("sort"), "id"),
+		sortDir: defaultIfEmpty(values.Get("dir"), "asc"),
+	}
+	if !validManifestSortField(q.sortBy) || !validDirection(q.sortDir) {
+		return pageQuery{}, errQuery
+	}
+	return parseManifestFilterValues(values, q)
+}
+
+func parseManifestFilterValues(values url.Values, q pageQuery) (pageQuery, error) {
+	var err error
+	if q.filter, err = parseOptionalText(values, "q"); err != nil {
+		return pageQuery{}, err
+	}
+	if q.ownerID, err = parseOptionalID(values, "ownerId"); err != nil {
+		return pageQuery{}, err
+	}
+	if q.owner, err = parseOptionalText(values, "owner"); err != nil {
+		return pageQuery{}, err
+	}
+	if q.tribeID, err = parseOptionalID(values, "tribeId"); err != nil {
+		return pageQuery{}, err
+	}
+	if q.memberID, err = parseOptionalID(values, "memberId"); err != nil {
+		return pageQuery{}, err
+	}
+	if q.characterID, err = parseOptionalID(values, "characterId"); err != nil {
+		return pageQuery{}, err
+	}
+	return q, nil
+}
+
+func parseTribePage(raw, tenant string) (pageQuery, error) {
+	values, err := readQuery(raw, "limit", "page", "cursor", "tribeId", "sort", "dir")
+	if err != nil {
+		return pageQuery{}, err
+	}
+	limit, pageNum, err := parsePaging(values)
+	if err != nil {
+		return pageQuery{}, err
+	}
+	q := pageQuery{
+		limit:   limit,
+		page:    pageNum,
+		sortBy:  defaultIfEmpty(values.Get("sort"), "memberCount"),
+		sortDir: defaultIfEmpty(values.Get("dir"), "desc"),
+	}
+	if !validTribeSortField(q.sortBy) || !validDirection(q.sortDir) {
+		return pageQuery{}, errQuery
+	}
+	if q.tribeID, err = parseOptionalID(values, "tribeId"); err != nil {
+		return pageQuery{}, err
+	}
+	return applyCursor(values, tenant, "tribes", q, cursorMatchesTribeQuery)
+}
+
 func parseOptionalID(values url.Values, key string) (string, error) {
 	if !values.Has(key) {
 		return "", nil
@@ -319,7 +413,7 @@ func validDirection(value string) bool {
 
 func validSortField(value string) bool {
 	switch value {
-	case "id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "lossCount", "eveBalance":
+	case "id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "lossCount", "manifestCount", "eveBalance":
 		return true
 	default:
 		return false
@@ -338,6 +432,24 @@ func validKillSortField(value string) bool {
 func validAssemblySortField(value string) bool {
 	switch value {
 	case "id", "name", "ownerId", "tribeId", "online", "lastSettledAt":
+		return true
+	default:
+		return false
+	}
+}
+
+func validManifestSortField(value string) bool {
+	switch value {
+	case "id", "name", "ownerId", "tribeId", "memberCount", "assemblyCount", "rosterVersion", "createdAt":
+		return true
+	default:
+		return false
+	}
+}
+
+func validTribeSortField(value string) bool {
+	switch value {
+	case "id", "memberCount", "assemblyCount", "killCount", "lossCount", "manifestCount", "eveBalance":
 		return true
 	default:
 		return false
@@ -363,10 +475,14 @@ func cursorMatchesCharacterQuery(c cursor, q pageQuery) bool {
 		defaultIfEmpty(c.Sort, "id") == q.sortBy && defaultIfEmpty(c.Dir, "asc") == q.sortDir
 }
 
+func cursorMatchesKillParticipants(c cursor, q pageQuery) bool {
+	return c.KillerID == q.killerID && c.VictimID == q.victimID &&
+		c.KillerTribeID == q.killerTribeID && c.VictimTribeID == q.victimTribeID &&
+		c.Killer == q.killer && c.Victim == q.victim
+}
+
 func cursorMatchesKillQuery(c cursor, q pageQuery) bool {
-	return c.Filter == q.filter &&
-		c.KillerID == q.killerID && c.VictimID == q.victimID &&
-		c.Killer == q.killer && c.Victim == q.victim &&
+	return c.Filter == q.filter && cursorMatchesKillParticipants(c, q) &&
 		c.From == timeMicroOrZero(q.from) && c.To == timeMicroOrZero(q.to) &&
 		defaultIfEmpty(c.Sort, "occurredAt") == q.sortBy && defaultIfEmpty(c.Dir, "desc") == q.sortDir
 }
@@ -376,6 +492,19 @@ func cursorMatchesAssemblyQuery(c cursor, q pageQuery) bool {
 		c.OwnerID == q.ownerID && c.Owner == q.owner &&
 		c.TribeID == q.tribeID && boolPtrEqual(c.Online, q.online) &&
 		defaultIfEmpty(c.Sort, "id") == q.sortBy && defaultIfEmpty(c.Dir, "asc") == q.sortDir
+}
+
+func cursorMatchesManifestQuery(c cursor, q pageQuery) bool {
+	return c.Filter == q.filter &&
+		c.OwnerID == q.ownerID && c.Owner == q.owner &&
+		c.TribeID == q.tribeID && c.MemberID == q.memberID && c.CharacterID == q.characterID &&
+		defaultIfEmpty(c.Sort, "id") == q.sortBy && defaultIfEmpty(c.Dir, "asc") == q.sortDir
+}
+
+func cursorMatchesTribeQuery(c cursor, q pageQuery) bool {
+	return c.TribeID == q.tribeID &&
+		defaultIfEmpty(c.Sort, "memberCount") == q.sortBy &&
+		defaultIfEmpty(c.Dir, "desc") == q.sortDir
 }
 
 func parsePageLimit(raw string) (int, error) {
@@ -432,6 +561,10 @@ func (c cursor) validFor(tenant, kind string) bool {
 		return c.validCharacterCursor()
 	case "assemblies":
 		return c.validAssemblyCursor()
+	case "manifests":
+		return c.validManifestCursor()
+	case "tribes":
+		return c.validTribeCursor()
 	default:
 		return c.validKillCursor()
 	}
@@ -451,6 +584,22 @@ func (c cursor) validAssemblyCursor() bool {
 		return c.At == 0 || (c.At > 0 && c.At < maxTimestampMicro())
 	}
 	return c.At == 0
+}
+
+func (c cursor) validManifestCursor() bool {
+	sortBy := defaultIfEmpty(c.Sort, "id")
+	if !validManifestSortField(sortBy) || c.ItemID != "" || len(c.Key) > 80 {
+		return false
+	}
+	if sortBy == "createdAt" {
+		return c.At == 0 || (c.At > 0 && c.At < maxTimestampMicro())
+	}
+	return c.At == 0
+}
+
+func (c cursor) validTribeCursor() bool {
+	sortBy := defaultIfEmpty(c.Sort, "memberCount")
+	return c.ItemID == "" && c.At == 0 && validTribeSortField(sortBy) && len(c.Key) <= 80
 }
 
 func (c cursor) validKillCursor() bool {

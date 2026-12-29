@@ -47,8 +47,11 @@ func TestPostgresUnavailable(t *testing.T) {
 func TestPostgresReadQueries(t *testing.T) {
 	db := setupPostgresFixture(t)
 	t.Run("characters", func(t *testing.T) { assertPostgresCharacters(t, db) })
+	t.Run("character detail", func(t *testing.T) { assertPostgresCharacterDetail(t, db) })
 	t.Run("assemblies", func(t *testing.T) { assertPostgresAssemblies(t, db) })
 	t.Run("assembly detail", func(t *testing.T) { assertPostgresAssemblyDetail(t, db) })
+	t.Run("manifests", func(t *testing.T) { assertPostgresManifests(t, db) })
+	t.Run("tribes", func(t *testing.T) { assertPostgresTribes(t, db) })
 	t.Run("kills", func(t *testing.T) { assertPostgresKills(t, db) })
 	t.Run("filtered pages", func(t *testing.T) { assertPostgresFilters(t, db) })
 	t.Run("systems", func(t *testing.T) { assertPostgresSystems(t, db) })
@@ -113,8 +116,35 @@ func assertCharacterEnrichment(t *testing.T, c character) {
 	if c.Name == nil || *c.Name != "Fixture Pilot" {
 		t.Fatalf("unexpected character name: %+v", c)
 	}
-	if c.AssemblyCount != 1 || c.KillCount != 3 || c.LossCount != 0 || c.EVE == nil || c.EVE.Balance != "2500000" {
+	if c.AssemblyCount != 1 || c.KillCount != 3 || c.LossCount != 0 || c.ManifestCount != 1 || c.EVE == nil || c.EVE.Balance != "2500000" {
 		t.Fatalf("unexpected character enrichment: %+v", c)
+	}
+}
+
+func assertPostgresCharacterDetail(t *testing.T, db *postgresStore) {
+	detail, err := db.characterDetail(t.Context(), "fixture", "10")
+	if err != nil || detail.Status != "active" || detail.AssemblyCount != 1 || detail.KillCount != 3 || detail.ManifestCount != 1 {
+		t.Fatalf("unexpected character detail: %+v, %v", detail, err)
+	}
+	if len(detail.Manifests) != 1 || detail.Manifests[0].Role != "owner" {
+		t.Fatalf("unexpected character manifests: %+v", detail.Manifests)
+	}
+	if _, err := db.characterDetail(t.Context(), "fixture", "999999"); !errors.Is(err, errNotFound) {
+		t.Fatalf("expected errNotFound, got %v", err)
+	}
+}
+
+func assertPostgresTribes(t *testing.T, db *postgresStore) {
+	rows, total, err := db.tribes(t.Context(), "fixture", pageQuery{limit: 10, sortBy: "memberCount", sortDir: "desc"})
+	if err != nil || total != 2 || len(rows) != 2 {
+		t.Fatalf("unexpected tribes page: %+v, total=%d, %v", rows, total, err)
+	}
+	detail, err := db.tribeDetail(t.Context(), "fixture", "1")
+	if err != nil || detail.MemberCount != 1 || detail.AssemblyCount != 1 || detail.KillCount != 3 || detail.ManifestCount != 1 {
+		t.Fatalf("unexpected tribe detail: %+v, %v", detail, err)
+	}
+	if _, err := db.tribeDetail(t.Context(), "fixture", "3"); !errors.Is(err, errNotFound) {
+		t.Fatalf("cross-tenant tribe leak: %v", err)
 	}
 }
 
@@ -153,6 +183,9 @@ func assertActiveAssemblyPG(t *testing.T, db *postgresStore) {
 	if len(active.Inventories) != 1 || len(active.Inventories[0].Balances) != 1 {
 		t.Fatalf("unexpected active inventories: %+v", active.Inventories)
 	}
+	if active.Manifest == nil || active.Manifest.ID != "0x11aa" {
+		t.Fatalf("unexpected active assembly manifest link: %+v", active.Manifest)
+	}
 }
 
 func assertDestroyedAssemblyPG(t *testing.T, db *postgresStore) {
@@ -162,6 +195,38 @@ func assertDestroyedAssemblyPG(t *testing.T, db *postgresStore) {
 		t.Fatalf("unexpected destroyed assembly detail: %+v, %v", destroyed, err)
 	}
 	assertName(t, destroyed.Name, "Lost Hull")
+}
+
+func assertPostgresManifests(t *testing.T, db *postgresStore) {
+	rows, total, err := db.manifests(t.Context(), "fixture", pageQuery{limit: 10})
+	if err != nil || total != 1 || len(rows) != 1 || rows[0].ID != "0x11aa" {
+		t.Fatalf("unexpected manifests: %+v, total=%d, %v", rows, total, err)
+	}
+	if rows[0].OwnerID == nil || *rows[0].OwnerID != "10" || rows[0].MemberCount != 1 || rows[0].AssemblyCount != 1 {
+		t.Fatalf("unexpected manifest enrichment: %+v", rows[0])
+	}
+	assertActiveManifestPG(t, db)
+	assertDeletedManifestPG(t, db)
+	if _, err := db.manifestDetail(t.Context(), "fixture", "0x33cc"); !errors.Is(err, errNotFound) {
+		t.Fatalf("cross-tenant manifest leak: %v", err)
+	}
+}
+
+func assertActiveManifestPG(t *testing.T, db *postgresStore) {
+	t.Helper()
+	active, err := db.manifestDetail(t.Context(), "fixture", "0x11aa")
+	if err != nil || active.Status != "active" || active.MemberCount != 1 || active.AssemblyCount != 1 {
+		t.Fatalf("unexpected active manifest detail: %+v, %v", active, err)
+	}
+}
+
+func assertDeletedManifestPG(t *testing.T, db *postgresStore) {
+	t.Helper()
+	deleted, err := db.manifestDetail(t.Context(), "fixture", "0x22bb")
+	if err != nil || deleted.Status != "deleted" || deleted.DeletedAt == nil {
+		t.Fatalf("unexpected deleted manifest detail: %+v, %v", deleted, err)
+	}
+	assertName(t, deleted.Name, "Old List")
 }
 
 func assertPostgresKills(t *testing.T, db *postgresStore) {
@@ -234,8 +299,8 @@ CREATE TABLE indexer.inventories (id varchar(66) PRIMARY KEY, entity_id varchar(
 CREATE TABLE indexer.inventory_balances (table_id varchar(66) NOT NULL, tenant text NOT NULL, type_id bigint NOT NULL, variant_id numeric NOT NULL, quantity bigint NOT NULL, unit_volume bigint NOT NULL, decimals smallint NOT NULL);
 CREATE TABLE indexer.events_entity_created (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL);
 CREATE TABLE indexer.events_entity_deleted (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, item_id varchar(20) NOT NULL, tenant text NOT NULL);
-CREATE TABLE indexer.events_character_created (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, character_id varchar(66) NOT NULL, item_id varchar(20) NOT NULL, tenant text NOT NULL, tribe_id varchar(20) NOT NULL);
-CREATE TABLE indexer.events_character_updated (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, character_id varchar(66) NOT NULL, tribe_id varchar(20) NOT NULL);
+CREATE TABLE indexer.events_character_created (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, character_id varchar(66) NOT NULL, item_id varchar(20) NOT NULL, tenant text NOT NULL, tribe_id varchar(20) NOT NULL, owner_address varchar(66) NOT NULL DEFAULT '');
+CREATE TABLE indexer.events_character_updated (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, character_id varchar(66) NOT NULL, tenant text NOT NULL DEFAULT '', tribe_id varchar(20) NOT NULL);
 CREATE TABLE indexer.events_metadata_changed (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, name text NOT NULL, description text NOT NULL DEFAULT '', url text NOT NULL DEFAULT '');
 CREATE TABLE indexer.events_layout_section_added (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, section_id numeric NOT NULL, module_ids numeric[] NOT NULL DEFAULT '{}');
 CREATE TABLE indexer.events_layout_section_removed (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, section_id numeric NOT NULL);
@@ -247,6 +312,16 @@ CREATE TABLE indexer.events_fuel_load_destroyed (event_id varchar(66) NOT NULL, 
 CREATE TABLE indexer.events_inventory_installed (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, component_id numeric NOT NULL, inventory_type_id bigint NOT NULL, name text, capacity bigint NOT NULL);
 CREATE TABLE indexer.events_inventory_uninstalled (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, component_id numeric NOT NULL);
 CREATE TABLE indexer.events_items_destroyed (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, component_id numeric NOT NULL, type_id bigint NOT NULL, variant_id numeric NOT NULL, quantity bigint NOT NULL, volume bigint NOT NULL);
+CREATE TABLE indexer.manifests (id varchar(66) PRIMARY KEY, version bigint NOT NULL, cap_id varchar(66) NOT NULL, name text NOT NULL, characters_table_id varchar(66) NOT NULL, roster_version bigint NOT NULL);
+CREATE TABLE indexer.manifest_caps (id varchar(66) PRIMARY KEY, manifest_id varchar(66) NOT NULL, owner_address varchar(66) NOT NULL, owner_kind text NOT NULL);
+CREATE TABLE indexer.manifest_characters (table_id varchar(66) NOT NULL, manifest_id varchar(66) NOT NULL, character_id varchar(66) NOT NULL, PRIMARY KEY (table_id, character_id));
+CREATE TABLE indexer.entity_policies (id varchar(66) PRIMARY KEY, entity_id varchar(66) UNIQUE NOT NULL, manifest_id varchar(66));
+CREATE TABLE indexer.events_access_manifest_attached (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, manifest_id varchar(66) NOT NULL);
+CREATE TABLE indexer.events_access_manifest_detached (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL);
+CREATE TABLE indexer.events_manifest_created (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, manifest_id varchar(66) NOT NULL, cap_id varchar(66) NOT NULL, name text NOT NULL);
+CREATE TABLE indexer.events_manifest_deleted (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, manifest_id varchar(66) NOT NULL);
+CREATE TABLE indexer.events_manifest_renamed (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, manifest_id varchar(66) NOT NULL, name text NOT NULL);
+CREATE TABLE indexer.events_manifest_characters_added (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, manifest_id varchar(66) NOT NULL, characters text[] NOT NULL);
 CREATE TABLE indexer.eve_currency (id varchar(66) PRIMARY KEY, decimals smallint NOT NULL, symbol text NOT NULL, checkpoint_updated bigint NOT NULL);
 CREATE TABLE indexer.eve_coins (id varchar(66) PRIMARY KEY, balance numeric NOT NULL, owner_address varchar(66) NOT NULL);
 CREATE TABLE indexer.killmails (
@@ -277,6 +352,13 @@ INSERT INTO indexer.events_layout_section_added VALUES ('ev-ls1', '2030-01-01T23
 INSERT INTO indexer.events_generator_connected VALUES ('ev-gc1', '2030-01-01T23:55:00Z', '0xdead', 1, 98667, '{98667}', 40, 100, 10);
 INSERT INTO indexer.events_fuel_bay_attached VALUES ('ev-fb1', '2030-01-01T23:55:00Z', '0xdead', 2, 500, 20);
 INSERT INTO indexer.events_fuel_load_destroyed VALUES ('ev-fl1', '2030-01-02T00:00:02Z', '0xdead', 2, 98667, 100, 5, 1, 1, 1, 1);
+INSERT INTO indexer.manifests VALUES ('0x11aa', 1, '0xca01', 'Docking List', '0x1ab1', 2), ('0x33cc', 1, '0xca03', 'Other List', '0x1ab3', 1);
+INSERT INTO indexer.manifest_caps VALUES ('0xca01', '0x11aa', '0x1111', 'address'), ('0xca03', '0x33cc', '0x3333', 'address'), ('0xca02', '0x22bb', '0x1111', 'address');
+INSERT INTO indexer.manifest_characters VALUES ('0x1ab1', '0x11aa', 'b');
+INSERT INTO indexer.events_manifest_created VALUES ('ev-mc1', '2030-01-01T00:00:00Z', '0x11aa', '0xca01', 'Docking List'), ('ev-mc2', '2030-01-01T00:00:00Z', '0x22bb', '0xca02', 'Draft List');
+INSERT INTO indexer.events_manifest_renamed VALUES ('ev-mr1', '2030-01-01T01:00:00Z', '0x22bb', 'Old List');
+INSERT INTO indexer.events_manifest_deleted VALUES ('ev-md1', '2030-01-02T00:00:00Z', '0x22bb');
+INSERT INTO indexer.events_access_manifest_attached VALUES ('ev-ma1', '2030-01-01T02:00:00Z', 'd', '0x11aa');
 INSERT INTO indexer.eve_currency VALUES ('curr-1', 6, 'EVE', 100);
 INSERT INTO indexer.eve_coins VALUES ('coin-1', 1000000, '0x1111'), ('coin-2', 1500000, '0x1111');
 INSERT INTO indexer.killmails VALUES

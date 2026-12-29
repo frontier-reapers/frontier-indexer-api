@@ -89,6 +89,7 @@ func buildActiveAssemblyDetail(ctx context.Context, tx pgx.Tx, c activeAssemblyC
 		return nil, err
 	}
 	d.Dockings, err = queryActiveDockings(ctx, tx, c.ObjectID)
+	d.Manifest = queryActiveAssemblyManifest(ctx, tx, c.ObjectID)
 	return d, err
 }
 
@@ -365,6 +366,7 @@ func loadDestroyedAssemblyDetail(ctx context.Context, tx pgx.Tx, tenant, id stri
 		return nil, err
 	}
 	d.Killmail = queryDestroyedKillmail(ctx, tx, tenant, d.OwnerID, destroyedAt)
+	d.Manifest = queryDestroyedAssemblyManifest(ctx, tx, del.EntityID, destroyedAt)
 	return d, nil
 }
 
@@ -527,6 +529,22 @@ func queryDestroyedKillmail(ctx context.Context, tx pgx.Tx, tenant string, owner
 	}
 	km.OccurredAt = km.OccurredAt.UTC()
 	return &km
+}
+
+func queryActiveAssemblyManifest(ctx context.Context, tx pgx.Tx, entityID string) *assemblyManifestRef {
+	var ref assemblyManifestRef
+	if err := tx.QueryRow(ctx, activeAssemblyManifestSQL, entityID).Scan(&ref.ID, &ref.Name); err != nil {
+		return nil
+	}
+	return &ref
+}
+
+func queryDestroyedAssemblyManifest(ctx context.Context, tx pgx.Tx, entityID string, at time.Time) *assemblyManifestRef {
+	var ref assemblyManifestRef
+	if err := tx.QueryRow(ctx, destroyedAssemblyManifestSQL, entityID, at).Scan(&ref.ID, &ref.Name); err != nil {
+		return nil
+	}
+	return &ref
 }
 
 func ptrStr(p *string) string {
@@ -767,3 +785,61 @@ WHERE k.tenant = $1
   AND k.occurred_at BETWEEN $3::timestamptz - INTERVAL '30 seconds' AND $3::timestamptz + INTERVAL '5 seconds'
 ORDER BY abs(EXTRACT(EPOCH FROM (k.occurred_at - $3::timestamptz))), k.id
 LIMIT 1`
+
+const activeAssemblyManifestSQL = `
+WITH policy_ref AS (
+    SELECT manifest_id
+    FROM indexer.entity_policies
+    WHERE entity_id = $1 AND manifest_id IS NOT NULL
+    LIMIT 1
+), event_ref AS (
+    SELECT manifest_id, is_attach
+    FROM (
+        SELECT manifest_id, true AS is_attach, occurred_at, event_id
+        FROM indexer.events_access_manifest_attached
+        WHERE entity_id = $1
+        UNION ALL
+        SELECT NULL::varchar AS manifest_id, false AS is_attach, occurred_at, event_id
+        FROM indexer.events_access_manifest_detached
+        WHERE entity_id = $1
+    ) AS ev
+    ORDER BY occurred_at DESC, event_id DESC
+    LIMIT 1
+), chosen AS (
+    SELECT COALESCE(
+        (SELECT manifest_id FROM policy_ref),
+        (SELECT manifest_id FROM event_ref WHERE is_attach)
+    ) AS manifest_id
+)
+SELECT c.manifest_id,
+       COALESCE(
+           (SELECT NULLIF(btrim(m.name), '') FROM indexer.manifests AS m WHERE m.id = c.manifest_id LIMIT 1),
+           (SELECT NULLIF(btrim(r.name), '') FROM indexer.events_manifest_renamed AS r WHERE r.manifest_id = c.manifest_id ORDER BY r.occurred_at DESC, r.event_id DESC LIMIT 1),
+           (SELECT NULLIF(btrim(cr.name), '') FROM indexer.events_manifest_created AS cr WHERE cr.manifest_id = c.manifest_id ORDER BY cr.occurred_at ASC, cr.event_id ASC LIMIT 1)
+       )
+FROM chosen AS c
+WHERE c.manifest_id IS NOT NULL`
+
+const destroyedAssemblyManifestSQL = `
+WITH event_ref AS (
+    SELECT manifest_id, is_attach
+    FROM (
+        SELECT manifest_id, true AS is_attach, occurred_at, event_id
+        FROM indexer.events_access_manifest_attached
+        WHERE entity_id = $1 AND occurred_at <= $2
+        UNION ALL
+        SELECT NULL::varchar AS manifest_id, false AS is_attach, occurred_at, event_id
+        FROM indexer.events_access_manifest_detached
+        WHERE entity_id = $1 AND occurred_at <= $2
+    ) AS ev
+    ORDER BY occurred_at DESC, event_id DESC
+    LIMIT 1
+)
+SELECT e.manifest_id,
+       COALESCE(
+           (SELECT NULLIF(btrim(m.name), '') FROM indexer.manifests AS m WHERE m.id = e.manifest_id LIMIT 1),
+           (SELECT NULLIF(btrim(r.name), '') FROM indexer.events_manifest_renamed AS r WHERE r.manifest_id = e.manifest_id AND r.occurred_at <= $2 ORDER BY r.occurred_at DESC, r.event_id DESC LIMIT 1),
+           (SELECT NULLIF(btrim(cr.name), '') FROM indexer.events_manifest_created AS cr WHERE cr.manifest_id = e.manifest_id AND cr.occurred_at <= $2 ORDER BY cr.occurred_at ASC, cr.event_id ASC LIMIT 1)
+       )
+FROM event_ref AS e
+WHERE e.is_attach AND e.manifest_id IS NOT NULL`

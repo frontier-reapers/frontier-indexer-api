@@ -26,8 +26,14 @@ const (
 var validTribeID = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 
 type tribe struct {
-	ID   string  `json:"id"`
-	Name *string `json:"name"`
+	ID            string        `json:"id"`
+	Name          *string       `json:"name"`
+	MemberCount   int64         `json:"memberCount"`
+	AssemblyCount int64         `json:"assemblyCount"`
+	KillCount     int64         `json:"killCount"`
+	LossCount     int64         `json:"lossCount"`
+	ManifestCount int64         `json:"manifestCount"`
+	EVE           *characterEVE `json:"eve"`
 }
 
 type cachedTribe struct {

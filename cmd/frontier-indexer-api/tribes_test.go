@@ -151,7 +151,9 @@ func newTribeRouteFixture(t *testing.T, captured *pageQuery) http.Handler {
 	}))
 	t.Cleanup(srv.Close)
 	store := fixtureStore{
-		tribeIDsFn: func(string) ([]string, error) { return []string{"1", "2", "3"}, nil },
+		tribesFn: func(string, pageQuery) ([]tribe, int64, error) {
+			return []tribe{{ID: "1", MemberCount: 2}, {ID: "2", MemberCount: 5}, {ID: "3", MemberCount: 1}}, 3, nil
+		},
 		charactersFn: func(_ string, q pageQuery) ([]character, int64, error) {
 			*captured = q
 			name := "Alice"
@@ -173,13 +175,11 @@ func TestTribesListEndpoint(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("GET /tribes: status %d", w.Code)
 	}
-	var tl struct {
-		Items []tribe `json:"items"`
-	}
+	var tl page[tribe]
 	if err := json.Unmarshal(w.Body.Bytes(), &tl); err != nil {
 		t.Fatal(err)
 	}
-	if len(tl.Items) != 3 || *tl.Items[0].Name != "Outriders" || *tl.Items[1].Name != "Vanguard" || tl.Items[2].Name != nil {
+	if len(tl.Items) != 3 || tl.Total != 3 || *tl.Items[0].Name != "Outriders" || *tl.Items[1].Name != "Vanguard" || tl.Items[2].Name != nil {
 		t.Fatalf("unexpected tribes order: %+v", tl.Items)
 	}
 	if callRoute(mux, "GET", tenantRoute+"/tribes?q=x", "").Code != 400 {

@@ -117,6 +117,11 @@ type assemblyRef struct {
 	Name     *string `json:"name"`
 }
 
+type assemblyManifestRef struct {
+	ID   string  `json:"id"`
+	Name *string `json:"name"`
+}
+
 type assemblyDockings struct {
 	DockedTo       []assemblyRef `json:"dockedTo"`
 	DockedEntities []assemblyRef `json:"dockedEntities"`
@@ -158,6 +163,7 @@ type assemblyDetail struct {
 	Inventories    []assemblyInventory  `json:"inventories"`
 	Dockings       assemblyDockings     `json:"dockings"`
 	Killmail       *assemblyKillmailRef `json:"killmail"`
+	Manifest       *assemblyManifestRef `json:"manifest"`
 }
 
 func (a dataAPI) assemblyDetail(w http.ResponseWriter, r *http.Request, tenant string) {

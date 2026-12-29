@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"net/http"
 	"net/url"
@@ -12,12 +11,16 @@ import (
 )
 
 const (
-	charactersPath     = "/indexer/v1/{tenant}/characters"
-	assembliesPath     = "/indexer/v1/{tenant}/assemblies"
-	assemblyDetailPath = "/indexer/v1/{tenant}/assemblies/{id}"
-	tribesPath         = "/indexer/v1/{tenant}/tribes"
-	killsPath          = "/indexer/v1/{tenant}/kills"
-	bySystemPath       = "/indexer/v1/{tenant}/kills/by-solarsystem"
+	charactersPath      = "/indexer/v1/{tenant}/characters"
+	characterDetailPath = "/indexer/v1/{tenant}/characters/{id}"
+	assembliesPath      = "/indexer/v1/{tenant}/assemblies"
+	assemblyDetailPath  = "/indexer/v1/{tenant}/assemblies/{id}"
+	manifestsPath       = "/indexer/v1/{tenant}/manifests"
+	manifestDetailPath  = "/indexer/v1/{tenant}/manifests/{id}"
+	tribesPath          = "/indexer/v1/{tenant}/tribes"
+	tribeDetailPath     = "/indexer/v1/{tenant}/tribes/{id}"
+	killsPath           = "/indexer/v1/{tenant}/kills"
+	bySystemPath        = "/indexer/v1/{tenant}/kills/by-solarsystem"
 )
 
 type characterEVE struct {
@@ -37,6 +40,7 @@ type character struct {
 	AssemblyCount int64         `json:"assemblyCount"`
 	KillCount     int64         `json:"killCount"`
 	LossCount     int64         `json:"lossCount"`
+	ManifestCount int64         `json:"manifestCount"`
 	EVE           *characterEVE `json:"eve"`
 }
 
@@ -67,9 +71,13 @@ type systemCount struct {
 
 type indexerStore interface {
 	characters(context.Context, string, pageQuery) ([]character, int64, error)
+	characterDetail(context.Context, string, string) (*characterDetail, error)
 	assemblies(context.Context, string, pageQuery) ([]assembly, int64, error)
 	assemblyDetail(context.Context, string, string) (*assemblyDetail, error)
-	tribeIDs(context.Context, string) ([]string, error)
+	manifests(context.Context, string, pageQuery) ([]manifest, int64, error)
+	manifestDetail(context.Context, string, string) (*manifestDetail, error)
+	tribes(context.Context, string, pageQuery) ([]tribe, int64, error)
+	tribeDetail(context.Context, string, string) (*tribeDetail, error)
 	kills(context.Context, string, pageQuery) ([]kill, int64, error)
 	killsBySystem(context.Context, string, timeWindow) ([]systemCount, error)
 }
@@ -85,9 +93,13 @@ type dataAPI struct {
 func registerDataRoutes(mux *http.ServeMux, tenants map[string]struct{}, store indexerStore, cache *killCache, tribes *tribeResolver, types *typeResolver) {
 	a := dataAPI{store: store, cache: cache, tribes: tribes, types: types, tenants: tenants}
 	mux.HandleFunc(charactersPath, a.endpoint(a.characters))
+	mux.HandleFunc(characterDetailPath, a.endpoint(a.characterDetail))
 	mux.HandleFunc(assembliesPath, a.endpoint(a.assemblies))
 	mux.HandleFunc(assemblyDetailPath, a.endpoint(a.assemblyDetail))
+	mux.HandleFunc(manifestsPath, a.endpoint(a.manifests))
+	mux.HandleFunc(manifestDetailPath, a.endpoint(a.manifestDetail))
 	mux.HandleFunc(tribesPath, a.endpoint(a.listTribes))
+	mux.HandleFunc(tribeDetailPath, a.endpoint(a.tribeDetail))
 	mux.HandleFunc(killsPath, a.endpoint(a.kills))
 	mux.HandleFunc(bySystemPath, a.endpoint(a.killsBySystem))
 }
@@ -195,58 +207,14 @@ func setCharacterNumericAnchor(out *cursor, c character, sortBy string) {
 		out.Key = strconv.FormatInt(c.KillCount, 10)
 	case "lossCount":
 		out.Key = strconv.FormatInt(c.LossCount, 10)
+	case "manifestCount":
+		out.Key = strconv.FormatInt(c.ManifestCount, 10)
 	case "eveBalance":
 		out.Null = c.EVE == nil
 		if !out.Null {
 			out.Key = c.EVE.Balance
 		}
 	}
-}
-
-func (a dataAPI) listTribes(w http.ResponseWriter, r *http.Request, tenant string) {
-	if _, err := readQuery(r.URL.RawQuery); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_query")
-		return
-	}
-	ids, err := a.store.tribeIDs(r.Context(), tenant)
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "indexer_unavailable")
-		return
-	}
-	names := a.tribes.resolveMany(r.Context(), ids)
-	respondJSON(w, http.StatusOK, struct {
-		Items []tribe `json:"items"`
-	}{Items: sortedTribes(ids, names)})
-}
-
-func sortedTribes(ids []string, names map[string]string) []tribe {
-	items := make([]tribe, 0, len(ids))
-	for _, id := range ids {
-		var namePtr *string
-		if name, ok := names[id]; ok && name != "" {
-			copied := name
-			namePtr = &copied
-		}
-		items = append(items, tribe{ID: id, Name: namePtr})
-	}
-	slices.SortFunc(items, compareTribes)
-	return items
-}
-
-func compareTribes(a, b tribe) int {
-	aNull, bNull := a.Name == nil, b.Name == nil
-	if aNull != bNull {
-		if aNull {
-			return 1
-		}
-		return -1
-	}
-	if !aNull {
-		if d := cmp.Compare(strings.ToLower(*a.Name), strings.ToLower(*b.Name)); d != 0 {
-			return d
-		}
-	}
-	return cmp.Compare(a.ID, b.ID)
 }
 
 func (a dataAPI) kills(w http.ResponseWriter, r *http.Request, tenant string) {
@@ -270,6 +238,7 @@ func buildKillPage(tenant string, q pageQuery, items []kill, total int64) page[k
 		c := killAnchor(items[q.limit-1], q)
 		c.Tenant, c.Kind, c.Filter = tenant, "kills", q.filter
 		c.KillerID, c.VictimID = q.killerID, q.victimID
+		c.KillerTribeID, c.VictimTribeID = q.killerTribeID, q.victimTribeID
 		c.Killer, c.Victim = q.killer, q.victim
 		c.From, c.To = timeMicroOrZero(q.from), timeMicroOrZero(q.to)
 		encoded := c.encode()

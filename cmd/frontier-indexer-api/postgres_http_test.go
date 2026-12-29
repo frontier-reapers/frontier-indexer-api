@@ -12,6 +12,8 @@ func assertPostgresHTTPPayloads(t *testing.T, db *postgresStore) {
 	h := routes(nil, testDataConfig(authNone), db, nil)
 	t.Run("characters", func(t *testing.T) { assertHTTPCharacters(t, h) })
 	t.Run("assemblies", func(t *testing.T) { assertHTTPAssemblies(t, h) })
+	t.Run("manifests", func(t *testing.T) { assertHTTPManifests(t, h) })
+	t.Run("tribes", func(t *testing.T) { assertHTTPTribes(t, h) })
 	t.Run("kills", func(t *testing.T) { assertHTTPKills(t, h) })
 	t.Run("system counts and boundaries", func(t *testing.T) { assertHTTPSystems(t, h) })
 }
@@ -52,6 +54,38 @@ func assertHTTPAssemblies(t *testing.T, h http.Handler) {
 	destroyed := readResult[assemblyDetail](t, callRoute(h, "GET", tenantRoute+"/assemblies/99", ""))
 	if destroyed.Status != "destroyed" || destroyed.Killmail == nil || destroyed.Killmail.ID != "end" {
 		t.Fatalf("unexpected destroyed assembly HTTP detail: %+v", destroyed)
+	}
+}
+
+func assertHTTPManifests(t *testing.T, h http.Handler) {
+	t.Helper()
+	res := readResult[page[manifest]](t, callRoute(h, "GET", tenantRoute+"/manifests?limit=5", ""))
+	if res.Total != 1 || len(res.Items) != 1 || res.Items[0].ID != "0x11aa" {
+		t.Fatalf("unexpected manifests payload: %+v", res)
+	}
+	assertName(t, res.Items[0].Name, "Docking List")
+	active := readResult[manifestDetail](t, callRoute(h, "GET", tenantRoute+"/manifests/0x11aa", ""))
+	if active.Status != "active" || active.MemberCount != 1 || active.AssemblyCount != 1 {
+		t.Fatalf("unexpected active manifest HTTP detail: %+v", active)
+	}
+	if w := callRoute(h, "GET", tenantRoute+"/manifests/0x33cc", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-tenant manifest, got %d", w.Code)
+	}
+}
+
+func assertHTTPTribes(t *testing.T, h http.Handler) {
+	t.Helper()
+	res := readResult[page[tribe]](t, callRoute(h, "GET", tenantRoute+"/tribes?limit=5", ""))
+	if res.Total != 2 || len(res.Items) != 2 {
+		t.Fatalf("unexpected tribes payload: %+v", res)
+	}
+	detail := readResult[tribeDetail](t, callRoute(h, "GET", tenantRoute+"/tribes/1", ""))
+	if detail.MemberCount != 1 || detail.AssemblyCount != 1 || detail.KillCount != 3 || detail.ManifestCount != 1 {
+		t.Fatalf("unexpected tribe HTTP detail: %+v", detail)
+	}
+	charDetail := readResult[characterDetail](t, callRoute(h, "GET", tenantRoute+"/characters/10", ""))
+	if charDetail.ID != "10" || charDetail.ManifestCount != 1 {
+		t.Fatalf("unexpected character HTTP detail: %+v", charDetail)
 	}
 }
 
