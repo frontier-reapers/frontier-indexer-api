@@ -25,10 +25,214 @@
       "get": {
         "operationId": "listCharacters",
         "summary": "List indexed characters",
-        "description": "Ordered by character ID as a string, with a stable tie-breaker. Names reflect current indexed metadata and may be null. Wallet addresses are not included.",
-        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Limit"}, {"$ref": "#/components/parameters/Cursor"}, {"name": "q", "in": "query", "description": "Case-insensitive literal name match or exact character ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}}],
+        "description": "Sorted by native character key (id, name, tribeId, suiAddress, assemblyCount, killCount, lossCount, manifestCount, eveBalance) with stable tie-breaker (nulls last for nullable columns). Names reflect current indexed metadata and may be null; tribe names are enriched from the World API. Authenticated indexer:read callers receive Sui addresses, assembly/kill/loss/manifest counts, and aggregated EVE coin balances when available.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/Page"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"name": "q", "in": "query", "description": "Case-insensitive literal name or Sui address match, or exact character ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "tribeId", "in": "query", "description": "Exact numeric tribe ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "sort", "in": "query", "description": "Sort field. Defaults to id.", "schema": {"type": "string", "enum": ["id", "name", "tribeId", "suiAddress", "assemblyCount", "onlineMaxOutputMw", "killCount", "lossCount", "manifestCount", "eveBalance"], "default": "id"}},
+          {"name": "dir", "in": "query", "description": "Sort direction. Defaults to asc.", "schema": {"type": "string", "enum": ["asc", "desc"], "default": "asc"}}
+        ],
         "responses": {
           "200": {"description": "Character page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CharacterPage"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/UnknownTenant"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/characters/{id}": {
+      "get": {
+        "operationId": "getCharacterDetail",
+        "summary": "Get character detail",
+        "description": "Returns character metadata, current tribe and tribe history, owned assemblies, owned/member manifests, kills, and losses (each bounded to 50 items alongside exact counts). Supports active and event-reconstructed deleted characters.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"name": "id", "in": "path", "required": true, "description": "Tenant-scoped numeric character item ID or Sui object ID (0x-prefixed hex).", "schema": {"type": "string", "pattern": "^([0-9]{1,20}|0x[0-9a-fA-F]{1,64})$"}}
+        ],
+        "responses": {
+          "200": {"description": "Character detail", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CharacterDetail"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/assemblies": {
+      "get": {
+        "operationId": "listAssemblies",
+        "summary": "List indexed assemblies",
+        "description": "Lists non-character entities in the tenant with owner character details (linked through access_caps), cached World API owner tribe name, power-grid settlement state, and per-page composition summary counts (sections, modules, generators, fuel bays, inventories, max output MW). Supports native-key filtering, sorting, and cursor or numbered pagination.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/Page"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"name": "q", "in": "query", "description": "Case-insensitive literal assembly name or object ID match, or exact assembly item ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "ownerId", "in": "query", "description": "Exact numeric owner character ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "owner", "in": "query", "description": "Case-insensitive literal owner name or owner object address match, or exact owner ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "tribeId", "in": "query", "description": "Exact numeric owner tribe ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "online", "in": "query", "description": "Filter by power-grid on_at_last_settled state.", "schema": {"type": "boolean"}},
+          {"name": "sort", "in": "query", "description": "Sort field. Defaults to id.", "schema": {"type": "string", "enum": ["id", "name", "ownerId", "tribeId", "online", "lastSettledAt"], "default": "id"}},
+          {"name": "dir", "in": "query", "description": "Sort direction. Defaults to asc.", "schema": {"type": "string", "enum": ["asc", "desc"], "default": "asc"}}
+        ],
+        "responses": {
+          "200": {"description": "Assembly page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AssemblyPage"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/UnknownTenant"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/assemblies/{id}": {
+      "get": {
+        "operationId": "getAssemblyDetail",
+        "summary": "Get assembly composition detail",
+        "description": "Returns full composition details for an active assembly (sections, modules, generators, fuel bays, stashed fuels, inventories, balances, dockings) or event-reconstructed details for a destroyed assembly (including its inferred killmail link when present). Enriches owner tribe and item/module type names from the World API.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"name": "id", "in": "path", "required": true, "description": "Tenant-scoped numeric assembly item ID or Sui object ID (0x-prefixed hex).", "schema": {"type": "string", "pattern": "^([0-9]{1,20}|0x[0-9a-fA-F]{1,64})$"}}
+        ],
+        "responses": {
+          "200": {"description": "Assembly composition detail", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AssemblyDetail"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/manifests": {
+      "get": {
+        "operationId": "listManifests",
+        "summary": "List indexed access manifests",
+        "description": "Lists access control manifests scoped to the tenant via owner wallet, authorized member characters, or attached assemblies. Coalesces entity_policies with access manifest attachment/detachment events and enriches owner tribe names from the World API. Supports native-key filtering, sorting, and cursor or numbered pagination.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/Page"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"name": "q", "in": "query", "description": "Case-insensitive literal manifest name, object ID, or cap ID match. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "ownerId", "in": "query", "description": "Exact numeric owner character ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "owner", "in": "query", "description": "Case-insensitive literal owner name or owner wallet address match, or exact owner ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "tribeId", "in": "query", "description": "Exact numeric owner tribe ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "memberId", "in": "query", "description": "Exact numeric authorized member character ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "characterId", "in": "query", "description": "Exact numeric owner or authorized member character ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "sort", "in": "query", "description": "Sort field. Defaults to id.", "schema": {"type": "string", "enum": ["id", "name", "ownerId", "tribeId", "memberCount", "assemblyCount", "rosterVersion", "createdAt"], "default": "id"}},
+          {"name": "dir", "in": "query", "description": "Sort direction. Defaults to asc.", "schema": {"type": "string", "enum": ["asc", "desc"], "default": "asc"}}
+        ],
+        "responses": {
+          "200": {"description": "Manifest page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ManifestPage"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/UnknownTenant"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/manifests/{id}": {
+      "get": {
+        "operationId": "getManifestDetail",
+        "summary": "Get access manifest detail",
+        "description": "Returns full details for an active access manifest (owner metadata, authorized characters, and attached assemblies) or event-reconstructed metadata for a deleted manifest. Enriches owner and member tribe names from the World API.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"name": "id", "in": "path", "required": true, "description": "Sui manifest object ID (0x-prefixed hex).", "schema": {"type": "string", "pattern": "^0x[0-9a-fA-F]{1,64}$"}}
+        ],
+        "responses": {
+          "200": {"description": "Manifest detail", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ManifestDetail"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/tribes": {
+      "get": {
+        "operationId": "listTribes",
+        "summary": "List indexed tribes with on-chain aggregates and cached World API names",
+        "description": "Distinct tribe IDs observed for the tenant with member, assembly, kill, loss, manifest counts, and aggregated EVE balances, enriched with cached names from the World API. With no query parameters returns all tribes sorted by name; with query parameters supports native-key filtering, sorting, and cursor or numbered pagination.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/Page"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"name": "tribeId", "in": "query", "description": "Exact numeric tribe ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "sort", "in": "query", "description": "Sort field. Defaults to memberCount.", "schema": {"type": "string", "enum": ["id", "memberCount", "assemblyCount", "onlineMaxOutputMw", "activeCombatantCount", "killCount", "lossCount", "manifestCount", "eveBalance"], "default": "memberCount"}},
+          {"name": "dir", "in": "query", "description": "Sort direction. Defaults to desc.", "schema": {"type": "string", "enum": ["asc", "desc"], "default": "desc"}}
+        ],
+        "responses": {
+          "200": {"description": "Tribe page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TribePage"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/UnknownTenant"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/tribes/{id}": {
+      "get": {
+        "operationId": "getTribeDetail",
+        "summary": "Get tribe detail aggregated across members",
+        "description": "Returns tribe aggregates and bounded collections (up to 50 each) of members, assemblies, manifests, kills, and losses for the tenant.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"name": "id", "in": "path", "required": true, "description": "Numeric tribe ID.", "schema": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}}
+        ],
+        "responses": {
+          "200": {"description": "Tribe detail", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TribeDetail"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/overview": {
+      "get": {
+        "operationId": "getChainOverview",
+        "summary": "Get Chain overview analytics and leaderboards",
+        "description": "Returns cached network KPIs, infrastructure power rollups, top killers/victims/tribes/powerhouses/systems, recent structure kills, tribe recruiting momentum, and UTC combat activity hours for a bounded window (24h, 7d, or 30d).",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"name": "window", "in": "query", "description": "Time window for combat, flow, and momentum stats. Defaults to 7d.", "schema": {"type": "string", "enum": ["24h", "7d", "30d"], "default": "7d"}}
+        ],
+        "responses": {
+          "200": {"description": "Chain overview", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChainOverview"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/UnknownTenant"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/search": {
+      "get": {
+        "operationId": "searchChain",
+        "summary": "Quick search across characters, tribes, assemblies, and manifests",
+        "description": "Searches tenant-scoped characters, tribes, assemblies, and manifests returning up to 5 matches per category with cached World API tribe names.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"name": "q", "in": "query", "required": true, "description": "Search term (1-80 UTF-8 bytes).", "schema": {"type": "string", "minLength": 1, "maxLength": 80}}
+        ],
+        "responses": {
+          "200": {"description": "Grouped search results", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChainSearchResult"}}}},
           "400": {"$ref": "#/components/responses/BadQuery"},
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
@@ -41,8 +245,25 @@
       "get": {
         "operationId": "listKills",
         "summary": "List indexed killmails",
-        "description": "Newest first, then by Sui object ID descending. Paginate through retained history. Participant names reflect current character metadata and may be null, including for non-character entities.",
-        "parameters": [{"$ref": "#/components/parameters/Tenant"}, {"$ref": "#/components/parameters/Limit"}, {"$ref": "#/components/parameters/Cursor"}, {"name": "solarSystemId", "in": "query", "description": "Exact solar system ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}}],
+        "description": "Sorted by native killmail key with Sui object ID tie-breaker. Defaults to newest first (occurredAt desc). Supports cursor or numbered pagination and native-key filtering. Participant names reflect current character metadata and may be null, including for non-character entities. When a victim-owned assembly deletion occurs within -5s to +30s of the killmail, assembly holds an inferred reference to that deleted assembly.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/Page"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"name": "solarSystemId", "in": "query", "description": "Exact solar system ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "killerId", "in": "query", "description": "Exact numeric killer character/entity ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "victimId", "in": "query", "description": "Exact numeric victim character/entity ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "killerTribeId", "in": "query", "description": "Exact numeric killer tribe ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "victimTribeId", "in": "query", "description": "Exact numeric victim tribe ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
+          {"name": "killer", "in": "query", "description": "Case-insensitive literal killer name match or exact killer ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "victim", "in": "query", "description": "Case-insensitive literal victim name match or exact victim ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
+          {"name": "lossType", "in": "query", "description": "Optional loss type filter (SHIP or STRUCTURE).", "schema": {"type": "string", "enum": ["SHIP", "STRUCTURE"]}},
+          {"name": "from", "in": "query", "description": "Inclusive RFC 3339 lower bound on occurredAt (up to microsecond precision).", "schema": {"type": "string", "format": "date-time"}},
+          {"name": "to", "in": "query", "description": "Inclusive RFC 3339 upper bound on occurredAt (up to microsecond precision).", "schema": {"type": "string", "format": "date-time"}},
+          {"name": "sort", "in": "query", "description": "Sort field. Defaults to occurredAt.", "schema": {"type": "string", "enum": ["occurredAt", "solarSystemId", "killerId", "victimId", "lossType", "killId"], "default": "occurredAt"}},
+          {"name": "dir", "in": "query", "description": "Sort direction. Defaults to desc.", "schema": {"type": "string", "enum": ["asc", "desc"], "default": "desc"}}
+        ],
         "responses": {
           "200": {"description": "Killmail page", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/KillPage"}}}},
           "400": {"$ref": "#/components/responses/BadQuery"},
@@ -79,7 +300,8 @@
     "parameters": {
       "Tenant": {"name": "tenant", "in": "path", "required": true, "description": "A tenant enabled by the API operator.", "schema": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$"}},
       "Limit": {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50, "minimum": 1, "maximum": 100}},
-      "Cursor": {"name": "cursor", "in": "query", "description": "The opaque nextCursor from a previous page of this route, tenant, and filter.", "schema": {"type": "string"}}
+      "Page": {"name": "page", "in": "query", "description": "1-indexed page number (mutually exclusive with cursor).", "schema": {"type": "integer", "minimum": 1, "maximum": 10000}},
+      "Cursor": {"name": "cursor", "in": "query", "description": "The opaque nextCursor from a previous page of this route, tenant, and filter (mutually exclusive with page).", "schema": {"type": "string"}}
     },
     "responses": {
       "Status": {"description": "API available", "content": {"application/json": {"schema": {"type": "object", "required": ["status"], "properties": {"status": {"const": "ok"}}}}}},
@@ -87,27 +309,621 @@
       "Unauthorized": {"description": "Missing or invalid Bearer access token", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
       "Forbidden": {"description": "Access token lacks indexer:read", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
       "UnknownTenant": {"description": "Tenant not enabled", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "NotFound": {"description": "Tenant not enabled or resource not found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
       "Unavailable": {"description": "Indexer database or token verification unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
     },
     "schemas": {
       "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}},
+      "CharacterEVE": {
+        "type": "object",
+        "required": ["balance", "decimals", "symbol", "coinCount"],
+        "properties": {
+          "balance": {"type": "string", "description": "Raw integer balance sum across eve_coins owned by suiAddress."},
+          "decimals": {"type": "integer", "minimum": 0, "maximum": 36, "description": "Decimal places from eve_currency; defaults to 9 (currency::EVE::DECIMALS) when eve_currency is not populated."},
+          "symbol": {"type": "string"},
+          "coinCount": {"type": "integer", "format": "int64", "minimum": 1}
+        }
+      },
       "Character": {
-        "type": "object", "required": ["id", "name", "tribeId"],
+        "type": "object",
+        "required": ["id", "name", "tribeId", "tribeName", "suiAddress", "assemblyCount", "onlineAssemblyCount", "maxOutputMw", "onlineMaxOutputMw", "killCount", "lossCount", "manifestCount", "eve"],
         "properties": {
           "id": {"type": "string", "description": "Tenant-scoped character item ID."},
           "name": {"type": ["string", "null"]},
-          "tribeId": {"type": "string"}
+          "tribeId": {"type": "string"},
+          "tribeName": {"type": ["string", "null"], "description": "Cached display name from the World API, or null when unavailable."},
+          "suiAddress": {"type": "string", "description": "Sui wallet owner address from character_identities."},
+          "assemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "onlineAssemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "maxOutputMw": {"type": "integer", "format": "int64", "minimum": 0, "description": "Combined installed generator max output (1e9 = 1 MW)."},
+          "onlineMaxOutputMw": {"type": "integer", "format": "int64", "minimum": 0, "description": "Combined online generator max output (1e9 = 1 MW)."},
+          "killCount": {"type": "integer", "format": "int64", "minimum": 0, "description": "Distinct killmail IDs where killer_id matches this character."},
+          "lossCount": {"type": "integer", "format": "int64", "minimum": 0, "description": "Distinct killmail IDs where victim_id matches this character."},
+          "manifestCount": {"type": "integer", "format": "int64", "minimum": 0, "description": "Distinct active manifests owned by or authorizing this character."},
+          "eve": {"oneOf": [{"$ref": "#/components/schemas/CharacterEVE"}, {"type": "null"}]}
+        }
+      },
+      "CharacterTribeEvent": {
+        "type": "object",
+        "required": ["tribeId", "tribeName", "event", "occurredAt"],
+        "properties": {
+          "tribeId": {"type": "string"},
+          "tribeName": {"type": ["string", "null"]},
+          "event": {"type": "string", "enum": ["created", "updated"]},
+          "occurredAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "CharacterManifestRef": {
+        "type": "object",
+        "required": ["id", "name", "role", "rosterVersion", "memberCount", "assemblyCount", "createdAt"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": ["string", "null"]},
+          "role": {"type": "string", "enum": ["owner", "member", "owner_and_member"]},
+          "rosterVersion": {"type": "integer", "format": "int64"},
+          "memberCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "assemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "createdAt": {"type": ["string", "null"], "format": "date-time"}
+        }
+      },
+      "CombatStats": {
+        "type": "object",
+        "required": ["killCount", "lossCount", "shipKillCount", "structureKillCount", "shipLossCount", "structureLossCount", "recentKillCount", "recentLossCount", "lastCombatAt"],
+        "properties": {
+          "killCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "lossCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "shipKillCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "structureKillCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "shipLossCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "structureLossCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "recentKillCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "recentLossCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "lastCombatAt": {"type": ["string", "null"], "format": "date-time"}
+        }
+      },
+      "InfrastructureStats": {
+        "type": "object",
+        "required": ["assemblyCount", "onlineAssemblyCount", "destroyedAssemblyCount", "openAssemblyCount", "restrictedAssemblyCount", "generatorCount", "moduleCount", "fuelBayCount", "inventoryCount", "totalMaxOutputMw", "onlineMaxOutputMw", "totalPowerReq", "totalActiveDraw", "totalFuelCapacity", "totalFuelUsed", "totalInventoryCapacity", "totalInventoryUsed"],
+        "properties": {
+          "assemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "onlineAssemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "destroyedAssemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "openAssemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "restrictedAssemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "generatorCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "moduleCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "fuelBayCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "inventoryCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "totalMaxOutputMw": {"type": "integer", "format": "int64", "minimum": 0},
+          "onlineMaxOutputMw": {"type": "integer", "format": "int64", "minimum": 0},
+          "totalPowerReq": {"type": "integer", "format": "int64", "minimum": 0},
+          "totalActiveDraw": {"type": "integer", "format": "int64", "minimum": 0},
+          "totalFuelCapacity": {"type": "integer", "format": "int64", "minimum": 0},
+          "totalFuelUsed": {"type": "integer", "format": "int64", "minimum": 0},
+          "totalInventoryCapacity": {"type": "integer", "format": "int64", "minimum": 0},
+          "totalInventoryUsed": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "ModuleMixItem": {
+        "type": "object",
+        "required": ["typeId", "typeName", "groupName", "count", "totalPowerReq", "totalActiveDraw"],
+        "properties": {
+          "typeId": {"type": "integer", "format": "int64"},
+          "typeName": {"type": ["string", "null"]},
+          "groupName": {"type": ["string", "null"]},
+          "count": {"type": "integer", "format": "int64", "minimum": 0},
+          "totalPowerReq": {"type": "integer", "format": "int64", "minimum": 0},
+          "totalActiveDraw": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "SystemActivityItem": {
+        "type": "object",
+        "required": ["solarSystemId", "killCount", "lossCount", "shipKillCount", "structureKillCount"],
+        "properties": {
+          "solarSystemId": {"type": "string"},
+          "killCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "lossCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "shipKillCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "structureKillCount": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "CharacterRivalItem": {
+        "type": "object",
+        "required": ["id", "name", "tribeId", "tribeName", "killCount", "lossCount"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": ["string", "null"]},
+          "tribeId": {"type": ["string", "null"]},
+          "tribeName": {"type": ["string", "null"]},
+          "killCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "lossCount": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "TribeRivalItem": {
+        "type": "object",
+        "required": ["tribeId", "tribeName", "killCount", "lossCount"],
+        "properties": {
+          "tribeId": {"type": "string"},
+          "tribeName": {"type": ["string", "null"]},
+          "killCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "lossCount": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "ManifestRelationItem": {
+        "type": "object",
+        "required": ["tribeId", "tribeName", "sharedManifestCount", "memberCount"],
+        "properties": {
+          "tribeId": {"type": "string"},
+          "tribeName": {"type": ["string", "null"]},
+          "sharedManifestCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "memberCount": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "EveFlowStats": {
+        "type": "object",
+        "required": ["windowDays", "inflow", "outflow", "netDelta", "txCount", "decimals", "symbol"],
+        "properties": {
+          "windowDays": {"type": "integer", "minimum": 1},
+          "inflow": {"type": "string"},
+          "outflow": {"type": "string"},
+          "netDelta": {"type": "string"},
+          "txCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "decimals": {"type": "integer", "minimum": 0},
+          "symbol": {"type": "string"}
+        }
+      },
+      "TribeRosterStats": {
+        "type": "object",
+        "required": ["activeCombatantCount", "recentActiveCombatantCount", "joins30d", "topWalletSharePct"],
+        "properties": {
+          "activeCombatantCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "recentActiveCombatantCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "joins30d": {"type": "integer", "format": "int64", "minimum": 0},
+          "topWalletSharePct": {"type": ["number", "null"]}
+        }
+      },
+      "TimingSeries": {
+        "type": "object",
+        "required": ["hours", "days", "heatmap"],
+        "properties": {
+          "hours": {"type": "array", "items": {"type": "integer", "format": "int64"}, "description": "24-element array indexed by UTC hour (0..23)."},
+          "days": {"type": "array", "items": {"type": "integer", "format": "int64"}, "description": "7-element array indexed 0=Mon through 6=Sun (UTC)."},
+          "heatmap": {"type": "array", "items": {"type": "array", "items": {"type": "integer", "format": "int64"}}, "description": "7x24 matrix [day][utcHour]."}
+        }
+      },
+      "CharacterAltRef": {
+        "type": "object",
+        "required": ["id", "objectId", "name", "tribeId", "tribeName", "status"],
+        "properties": {
+          "id": {"type": "string"},
+          "objectId": {"type": "string"},
+          "name": {"type": ["string", "null"]},
+          "tribeId": {"type": "string"},
+          "tribeName": {"type": ["string", "null"]},
+          "status": {"type": "string"}
+        }
+      },
+      "EveCounterparty": {
+        "type": "object",
+        "required": ["address", "characterId", "characterName", "tribeId", "tribeName", "inflow", "outflow", "netDelta", "txCount", "decimals", "symbol", "lastAt"],
+        "properties": {
+          "address": {"type": "string"},
+          "characterId": {"type": ["string", "null"]},
+          "characterName": {"type": ["string", "null"]},
+          "tribeId": {"type": ["string", "null"]},
+          "tribeName": {"type": ["string", "null"]},
+          "inflow": {"type": "string"},
+          "outflow": {"type": "string"},
+          "netDelta": {"type": "string"},
+          "txCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "decimals": {"type": "integer"},
+          "symbol": {"type": "string"},
+          "lastAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "AssemblyPolicyRule": {
+        "type": "object",
+        "required": ["permission", "action", "requirementIndex", "typeName", "moduleName", "structName"],
+        "properties": {
+          "permission": {"type": "string"},
+          "action": {"type": "string"},
+          "requirementIndex": {"type": "integer"},
+          "typeName": {"type": "string"},
+          "moduleName": {"type": "string"},
+          "structName": {"type": "string"}
+        }
+      },
+      "AssemblyEvent": {
+        "type": "object",
+        "required": ["eventId", "kind", "summary", "occurredAt"],
+        "properties": {
+          "eventId": {"type": "string"},
+          "kind": {"type": "string"},
+          "summary": {"type": "string"},
+          "occurredAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "LowFuelAssembly": {
+        "type": "object",
+        "required": ["id", "objectId", "name", "ownerId", "ownerName", "ownerTribeId", "ownerTribeName", "fuelBayId", "fuelType", "fuelTypeName", "fuelUsed", "fuelCapacity", "fillPct"],
+        "properties": {
+          "id": {"type": "string"},
+          "objectId": {"type": "string"},
+          "name": {"type": ["string", "null"]},
+          "ownerId": {"type": ["string", "null"]},
+          "ownerName": {"type": ["string", "null"]},
+          "ownerTribeId": {"type": ["string", "null"]},
+          "ownerTribeName": {"type": ["string", "null"]},
+          "fuelBayId": {"type": "string"},
+          "fuelType": {"type": ["integer", "null"], "format": "int64"},
+          "fuelTypeName": {"type": ["string", "null"]},
+          "fuelUsed": {"type": "integer", "format": "int64"},
+          "fuelCapacity": {"type": "integer", "format": "int64"},
+          "fillPct": {"type": "number"}
+        }
+      },
+      "FuelSiphonEvent": {
+        "type": "object",
+        "required": ["eventId", "occurredAt", "assemblyId", "assemblyObjectId", "assemblyName", "ownerId", "ownerName", "ownerTribeId", "ownerTribeName", "fuelBayId", "fuelType", "fuelTypeName", "quantity", "unitVolume"],
+        "properties": {
+          "eventId": {"type": "string"},
+          "occurredAt": {"type": "string", "format": "date-time"},
+          "assemblyId": {"type": "string"},
+          "assemblyObjectId": {"type": "string"},
+          "assemblyName": {"type": ["string", "null"]},
+          "ownerId": {"type": ["string", "null"]},
+          "ownerName": {"type": ["string", "null"]},
+          "ownerTribeId": {"type": ["string", "null"]},
+          "ownerTribeName": {"type": ["string", "null"]},
+          "fuelBayId": {"type": "string"},
+          "fuelType": {"type": "integer", "format": "int64"},
+          "fuelTypeName": {"type": ["string", "null"]},
+          "quantity": {"type": "integer", "format": "int64"},
+          "unitVolume": {"type": "integer", "format": "int64"}
+        }
+      },
+      "ManifestHistoryEvent": {
+        "type": "object",
+        "required": ["eventId", "kind", "occurredAt", "name", "rosterVersion", "characterCount", "characters"],
+        "properties": {
+          "eventId": {"type": "string"},
+          "kind": {"type": "string", "enum": ["created", "renamed", "characters_added", "characters_removed", "deleted"]},
+          "occurredAt": {"type": "string", "format": "date-time"},
+          "name": {"type": ["string", "null"]},
+          "rosterVersion": {"type": ["integer", "null"], "format": "int64"},
+          "characterCount": {"type": ["integer", "null"], "format": "int64"},
+          "characters": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "ChainSearchResult": {
+        "type": "object",
+        "required": ["query", "characters", "tribes", "assemblies", "manifests"],
+        "properties": {
+          "query": {"type": "string"},
+          "characters": {"type": "array", "items": {"type": "object"}},
+          "tribes": {"type": "array", "items": {"type": "object"}},
+          "assemblies": {"type": "array", "items": {"type": "object"}},
+          "manifests": {"type": "array", "items": {"type": "object"}}
+        }
+      },
+      "ChainOverview": {
+        "type": "object",
+        "required": ["window", "from", "to", "freshness", "kpis", "topKillers", "topVictims", "topTribes", "topPowerTribes", "topSystems", "recentStructureKills", "tribeMomentum", "lowFuelAssemblies", "recentFuelSiphons", "combatHours", "combatDays", "combatHeatmap", "opsTiming", "economyTiming"],
+        "properties": {
+          "window": {"type": "string", "enum": ["24h", "7d", "30d"]},
+          "from": {"type": "string", "format": "date-time"},
+          "to": {"type": "string", "format": "date-time"},
+          "freshness": {"type": ["object", "null"]},
+          "kpis": {"type": "object"},
+          "topKillers": {"type": "array", "items": {"type": "object"}},
+          "topVictims": {"type": "array", "items": {"type": "object"}},
+          "topTribes": {"type": "array", "items": {"type": "object"}},
+          "topPowerTribes": {"type": "array", "items": {"type": "object"}},
+          "topSystems": {"type": "array", "items": {"$ref": "#/components/schemas/SystemActivityItem"}},
+          "recentStructureKills": {"type": "array", "items": {"$ref": "#/components/schemas/Kill"}},
+          "tribeMomentum": {"type": "array", "items": {"type": "object"}},
+          "lowFuelAssemblies": {"type": "array", "items": {"$ref": "#/components/schemas/LowFuelAssembly"}},
+          "recentFuelSiphons": {"type": "array", "items": {"$ref": "#/components/schemas/FuelSiphonEvent"}},
+          "combatHours": {"type": "array", "items": {"type": "integer", "format": "int64"}},
+          "combatDays": {"type": "array", "items": {"type": "integer", "format": "int64"}, "description": "7-element array indexed 0=Mon through 6=Sun (UTC)."},
+          "combatHeatmap": {"type": "array", "items": {"type": "array", "items": {"type": "integer", "format": "int64"}}, "description": "7x24 matrix [day][utcHour] (0=Mon through 6=Sun)."},
+          "opsTiming": {"$ref": "#/components/schemas/TimingSeries"},
+          "economyTiming": {"$ref": "#/components/schemas/TimingSeries"}
+        }
+      },
+      "CharacterDetail": {
+        "type": "object",
+        "required": ["id", "objectId", "status", "name", "tribeId", "tribeName", "suiAddress", "createdAt", "deletedAt", "eve", "assemblyCount", "killCount", "lossCount", "manifestCount", "combat", "infrastructure", "moduleMix", "topSystems", "rivals", "eveFlow", "eveCounterparties", "walletAlts", "walletAliases", "externalManifestTribes", "combatHours", "combatDays", "combatHeatmap", "opsTiming", "economyTiming", "tribeHistory", "assemblies", "manifests", "kills", "losses"],
+        "properties": {
+          "id": {"type": "string"},
+          "objectId": {"type": "string"},
+          "status": {"type": "string", "enum": ["active", "deleted"]},
+          "name": {"type": ["string", "null"]},
+          "tribeId": {"type": "string"},
+          "tribeName": {"type": ["string", "null"]},
+          "suiAddress": {"type": "string"},
+          "createdAt": {"type": ["string", "null"], "format": "date-time"},
+          "deletedAt": {"type": ["string", "null"], "format": "date-time"},
+          "eve": {"oneOf": [{"$ref": "#/components/schemas/CharacterEVE"}, {"type": "null"}]},
+          "assemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "killCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "lossCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "manifestCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "combat": {"$ref": "#/components/schemas/CombatStats"},
+          "infrastructure": {"$ref": "#/components/schemas/InfrastructureStats"},
+          "moduleMix": {"type": "array", "items": {"$ref": "#/components/schemas/ModuleMixItem"}},
+          "topSystems": {"type": "array", "items": {"$ref": "#/components/schemas/SystemActivityItem"}},
+          "rivals": {"type": "array", "items": {"$ref": "#/components/schemas/CharacterRivalItem"}},
+          "eveFlow": {"oneOf": [{"$ref": "#/components/schemas/EveFlowStats"}, {"type": "null"}]},
+          "eveCounterparties": {"type": "array", "items": {"$ref": "#/components/schemas/EveCounterparty"}},
+          "walletAlts": {"type": "array", "items": {"$ref": "#/components/schemas/CharacterAltRef"}},
+          "walletAliases": {"type": "array", "items": {"type": "string"}},
+          "externalManifestTribes": {"type": "array", "items": {"$ref": "#/components/schemas/ManifestRelationItem"}},
+          "combatHours": {"type": "array", "items": {"type": "integer", "format": "int64"}},
+          "combatDays": {"type": "array", "items": {"type": "integer", "format": "int64"}},
+          "combatHeatmap": {"type": "array", "items": {"type": "array", "items": {"type": "integer", "format": "int64"}}},
+          "opsTiming": {"$ref": "#/components/schemas/TimingSeries"},
+          "economyTiming": {"$ref": "#/components/schemas/TimingSeries"},
+          "tribeHistory": {"type": "array", "items": {"$ref": "#/components/schemas/CharacterTribeEvent"}},
+          "assemblies": {"type": "array", "items": {"$ref": "#/components/schemas/Assembly"}},
+          "manifests": {"type": "array", "items": {"$ref": "#/components/schemas/CharacterManifestRef"}},
+          "kills": {"type": "array", "items": {"$ref": "#/components/schemas/Kill"}},
+          "losses": {"type": "array", "items": {"$ref": "#/components/schemas/Kill"}}
+        }
+      },
+      "Assembly": {
+        "type": "object",
+        "required": ["id", "objectId", "name", "ownerId", "ownerName", "ownerTribeId", "ownerTribeName", "ownerAddress", "online", "policyOpen", "policyStatus", "lastSettledAt", "sectionCount", "moduleCount", "generatorCount", "fuelBayCount", "inventoryCount", "maxOutputMw"],
+        "properties": {
+          "id": {"type": "string", "description": "Tenant-scoped assembly item ID."},
+          "objectId": {"type": "string", "description": "Sui entity object ID."},
+          "name": {"type": ["string", "null"]},
+          "ownerId": {"type": ["string", "null"]},
+          "ownerName": {"type": ["string", "null"]},
+          "ownerTribeId": {"type": ["string", "null"]},
+          "ownerTribeName": {"type": ["string", "null"], "description": "Cached display name from the World API, or null when unavailable."},
+          "ownerAddress": {"type": ["string", "null"], "description": "Access cap owner address (character entity ID when owned by a character)."},
+          "online": {"type": ["boolean", "null"], "description": "Power-grid on_at_last_settled state."},
+          "policyOpen": {"type": ["boolean", "null"], "description": "Entity policy open flag (true=open, false=restricted)."},
+          "policyStatus": {"type": ["string", "null"], "description": "Entity policy status string."},
+          "lastSettledAt": {"type": ["string", "null"], "format": "date-time", "description": "UTC timestamp converted from power_grids.last_settled_ms."},
+          "sectionCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "moduleCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "generatorCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "fuelBayCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "inventoryCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "maxOutputMw": {"type": "integer", "format": "int64", "minimum": 0, "description": "Raw 9-decimal fixed-point generator output sum (10^9 = 1 MW)."}
+        }
+      },
+      "AssemblyDetail": {
+        "type": "object",
+        "required": ["id", "objectId", "status", "name", "description", "url", "ownerId", "ownerName", "ownerTribeId", "ownerTribeName", "ownerAddress", "online", "policyOpen", "policyStatus", "lastSettledAt", "createdAt", "destroyedAt", "summary", "sections", "modules", "generators", "fuelBays", "inventories", "dockings", "policyRules", "recentEvents", "killmail", "manifest"],
+        "properties": {
+          "id": {"type": "string"},
+          "objectId": {"type": "string"},
+          "status": {"type": "string", "enum": ["active", "destroyed"]},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "url": {"type": ["string", "null"]},
+          "ownerId": {"type": ["string", "null"]},
+          "ownerName": {"type": ["string", "null"]},
+          "ownerTribeId": {"type": ["string", "null"]},
+          "ownerTribeName": {"type": ["string", "null"]},
+          "ownerAddress": {"type": ["string", "null"]},
+          "online": {"type": ["boolean", "null"]},
+          "policyOpen": {"type": ["boolean", "null"]},
+          "policyStatus": {"type": ["string", "null"]},
+          "lastSettledAt": {"type": ["string", "null"], "format": "date-time"},
+          "createdAt": {"type": ["string", "null"], "format": "date-time"},
+          "destroyedAt": {"type": ["string", "null"], "format": "date-time"},
+          "summary": {
+            "type": "object",
+            "required": ["sectionCount", "moduleCount", "generatorCount", "fuelBayCount", "inventoryCount", "totalMaxOutputMw", "onlineMaxOutputMw", "totalPowerReq", "totalActiveDraw"],
+            "properties": {
+              "sectionCount": {"type": "integer", "format": "int64", "minimum": 0},
+              "moduleCount": {"type": "integer", "format": "int64", "minimum": 0},
+              "generatorCount": {"type": "integer", "format": "int64", "minimum": 0},
+              "fuelBayCount": {"type": "integer", "format": "int64", "minimum": 0},
+              "inventoryCount": {"type": "integer", "format": "int64", "minimum": 0},
+              "totalMaxOutputMw": {"type": "integer", "format": "int64", "minimum": 0, "description": "Raw 9-decimal fixed-point value (10^9 = 1 MW)."},
+              "onlineMaxOutputMw": {"type": "integer", "format": "int64", "minimum": 0, "description": "Raw 9-decimal fixed-point value (10^9 = 1 MW)."},
+              "totalPowerReq": {"type": "integer", "format": "int64", "minimum": 0, "description": "Raw 9-decimal fixed-point value (10^9 = 1 MW)."},
+              "totalActiveDraw": {"type": "integer", "format": "int64", "minimum": 0, "description": "Raw 9-decimal fixed-point value (10^9 = 1 MW)."}
+            }
+          },
+          "sections": {"type": "array", "items": {"type": "object", "required": ["sectionId", "moduleCount"], "properties": {"sectionId": {"type": "string"}, "moduleCount": {"type": "integer", "format": "int64"}}}},
+          "modules": {"type": "array", "items": {"type": "object", "required": ["componentId", "typeId", "typeName", "groupName", "name", "sectionId", "powerReq", "drawKind", "priority", "lineLoss", "desiredOnline", "activeDraw"], "properties": {"componentId": {"type": "string"}, "typeId": {"type": "integer", "format": "int64"}, "typeName": {"type": ["string", "null"]}, "groupName": {"type": ["string", "null"]}, "name": {"type": ["string", "null"]}, "sectionId": {"type": ["string", "null"]}, "powerReq": {"type": ["integer", "null"], "format": "int64", "description": "Raw 9-decimal fixed-point power requirement (10^9 = 1 MW)."}, "drawKind": {"type": ["string", "null"]}, "priority": {"type": ["integer", "null"], "format": "int64"}, "lineLoss": {"type": ["integer", "null"], "format": "int64", "description": "Raw 9-decimal fixed-point line loss (10^9 = 1 MW)."}, "desiredOnline": {"type": ["boolean", "null"]}, "activeDraw": {"type": ["integer", "null"], "format": "int64", "description": "Raw 9-decimal fixed-point active draw (10^9 = 1 MW)."}}}},
+          "generators": {"type": "array", "items": {"type": "object", "required": ["componentId", "name", "sectionId", "fuelType", "fuelTypeName", "selectableFuelTypes", "maxOutputMw", "impulseLimit", "volatilityLimit", "online"], "properties": {"componentId": {"type": "string"}, "name": {"type": ["string", "null"]}, "sectionId": {"type": ["string", "null"]}, "fuelType": {"type": "integer", "format": "int64"}, "fuelTypeName": {"type": ["string", "null"]}, "selectableFuelTypes": {"type": "array", "items": {"type": "integer", "format": "int64"}}, "maxOutputMw": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point generator output (10^9 = 1 MW)."}, "impulseLimit": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point value (10^9 = 1)."}, "volatilityLimit": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point value (10^9 = 1)."}, "online": {"type": "boolean"}}}},
+          "fuelBays": {"type": "array", "items": {"type": "object", "required": ["componentId", "name", "sectionId", "online", "capacity", "containmentRating", "fuelType", "fuelTypeName", "fuelQuantity", "fuelUnitVolume", "fuelImpulse", "fuelVolatility", "fuelContainmentBurden", "fuelThermalInefficiency", "stashedFuels"], "properties": {"componentId": {"type": "string"}, "name": {"type": ["string", "null"]}, "sectionId": {"type": ["string", "null"]}, "online": {"type": "boolean"}, "capacity": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point capacity (10^9 = 1 m³)."}, "containmentRating": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point value (10^9 = 1)."}, "fuelType": {"type": ["integer", "null"], "format": "int64"}, "fuelTypeName": {"type": ["string", "null"]}, "fuelQuantity": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point quantity (10^9 = 1 unit)."}, "fuelUnitVolume": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point unit volume (10^9 = 1 m³)."}, "fuelImpulse": {"type": "integer", "format": "int64"}, "fuelVolatility": {"type": "integer", "format": "int64"}, "fuelContainmentBurden": {"type": "integer", "format": "int64"}, "fuelThermalInefficiency": {"type": "integer", "format": "int64"}, "stashedFuels": {"type": "array", "items": {"type": "object", "required": ["fuelType", "fuelTypeName", "quantity", "unitVolume"], "properties": {"fuelType": {"type": ["integer", "null"], "format": "int64"}, "fuelTypeName": {"type": ["string", "null"]}, "quantity": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point quantity (10^9 = 1 unit)."}, "unitVolume": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point unit volume (10^9 = 1 m³)."}}}}}}},
+          "inventories": {"type": "array", "items": {"type": "object", "required": ["componentId", "name", "typeId", "typeName", "sectionId", "capacity", "used", "powerReq", "desiredOnline", "activeDraw", "balances"], "properties": {"componentId": {"type": "string"}, "name": {"type": ["string", "null"]}, "typeId": {"type": "integer", "format": "int64"}, "typeName": {"type": ["string", "null"]}, "sectionId": {"type": ["string", "null"]}, "capacity": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point volume capacity (10^9 = 1 m³)."}, "used": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point volume used (10^9 = 1 m³)."}, "powerReq": {"type": ["integer", "null"], "format": "int64", "description": "Raw 9-decimal fixed-point power requirement (10^9 = 1 MW)."}, "desiredOnline": {"type": ["boolean", "null"]}, "activeDraw": {"type": ["integer", "null"], "format": "int64", "description": "Raw 9-decimal fixed-point active draw (10^9 = 1 MW)."}, "balances": {"type": "array", "items": {"type": "object", "required": ["typeId", "typeName", "variantId", "quantity", "unitVolume", "decimals"], "properties": {"typeId": {"type": "integer", "format": "int64"}, "typeName": {"type": ["string", "null"]}, "variantId": {"type": "string"}, "quantity": {"type": "integer", "format": "int64"}, "unitVolume": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point unit volume (10^9 = 1 m³)."}, "decimals": {"type": "integer"}}}}}}},
+          "dockings": {"type": "object", "required": ["dockedTo", "dockedEntities"], "properties": {"dockedTo": {"type": "array", "items": {"$ref": "#/components/schemas/AssemblyRef"}}, "dockedEntities": {"type": "array", "items": {"$ref": "#/components/schemas/AssemblyRef"}}}},
+          "policyRules": {"type": "array", "items": {"$ref": "#/components/schemas/AssemblyPolicyRule"}},
+          "recentEvents": {"type": "array", "items": {"$ref": "#/components/schemas/AssemblyEvent"}},
+          "killmail": {"oneOf": [{"$ref": "#/components/schemas/AssemblyKillmailRef"}, {"type": "null"}]},
+          "manifest": {"oneOf": [{"$ref": "#/components/schemas/AssemblyManifestRef"}, {"type": "null"}]}
+        }
+      },
+      "AssemblyManifestRef": {
+        "type": "object", "required": ["id", "name"],
+        "properties": {"id": {"type": "string"}, "name": {"type": ["string", "null"]}}
+      },
+      "Manifest": {
+        "type": "object",
+        "required": ["id", "capId", "name", "version", "rosterVersion", "ownerId", "ownerName", "ownerTribeId", "ownerTribeName", "ownerAddress", "memberCount", "assemblyCount", "createdAt"],
+        "properties": {
+          "id": {"type": "string", "description": "Sui manifest object ID."},
+          "capId": {"type": "string", "description": "Sui manifest cap object ID."},
+          "name": {"type": ["string", "null"]},
+          "version": {"type": "integer", "format": "int64"},
+          "rosterVersion": {"type": "integer", "format": "int64"},
+          "ownerId": {"type": ["string", "null"]},
+          "ownerName": {"type": ["string", "null"]},
+          "ownerTribeId": {"type": ["string", "null"]},
+          "ownerTribeName": {"type": ["string", "null"], "description": "Cached display name from the World API, or null when unavailable."},
+          "ownerAddress": {"type": ["string", "null"], "description": "Manifest cap owner Sui wallet address."},
+          "memberCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "assemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "createdAt": {"type": ["string", "null"], "format": "date-time"}
+        }
+      },
+      "ManifestMember": {
+        "type": "object",
+        "required": ["id", "objectId", "name", "tribeId", "tribeName", "suiAddress", "status"],
+        "properties": {
+          "id": {"type": ["string", "null"]},
+          "objectId": {"type": "string"},
+          "name": {"type": ["string", "null"]},
+          "tribeId": {"type": ["string", "null"]},
+          "tribeName": {"type": ["string", "null"]},
+          "suiAddress": {"type": ["string", "null"]},
+          "status": {"type": "string", "enum": ["active", "deleted"]}
+        }
+      },
+      "ManifestAssemblyRef": {
+        "type": "object",
+        "required": ["id", "objectId", "name", "ownerId", "ownerName", "online", "attachedAt"],
+        "properties": {
+          "id": {"type": "string"},
+          "objectId": {"type": "string"},
+          "name": {"type": ["string", "null"]},
+          "ownerId": {"type": ["string", "null"]},
+          "ownerName": {"type": ["string", "null"]},
+          "online": {"type": ["boolean", "null"]},
+          "attachedAt": {"type": ["string", "null"], "format": "date-time"}
+        }
+      },
+      "ManifestDetail": {
+        "type": "object",
+        "required": ["id", "capId", "charactersTableId", "status", "name", "version", "rosterVersion", "ownerId", "ownerName", "ownerTribeId", "ownerTribeName", "ownerAddress", "createdAt", "deletedAt", "memberCount", "assemblyCount", "members", "assemblies", "history"],
+        "properties": {
+          "id": {"type": "string"},
+          "capId": {"type": "string"},
+          "charactersTableId": {"type": ["string", "null"]},
+          "status": {"type": "string", "enum": ["active", "deleted"]},
+          "name": {"type": ["string", "null"]},
+          "version": {"type": "integer", "format": "int64"},
+          "rosterVersion": {"type": "integer", "format": "int64"},
+          "ownerId": {"type": ["string", "null"]},
+          "ownerName": {"type": ["string", "null"]},
+          "ownerTribeId": {"type": ["string", "null"]},
+          "ownerTribeName": {"type": ["string", "null"]},
+          "ownerAddress": {"type": ["string", "null"]},
+          "createdAt": {"type": ["string", "null"], "format": "date-time"},
+          "deletedAt": {"type": ["string", "null"], "format": "date-time"},
+          "memberCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "assemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "members": {"type": "array", "items": {"$ref": "#/components/schemas/ManifestMember"}},
+          "assemblies": {"type": "array", "items": {"$ref": "#/components/schemas/ManifestAssemblyRef"}},
+          "history": {"type": "array", "items": {"$ref": "#/components/schemas/ManifestHistoryEvent"}}
+        }
+      },
+      "ManifestPage": {
+        "type": "object", "required": ["items", "nextCursor", "total"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/Manifest"}},
+          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."},
+          "total": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "AssemblyRef": {
+        "type": "object", "required": ["id", "objectId", "name"],
+        "properties": {"id": {"type": "string"}, "objectId": {"type": "string"}, "name": {"type": ["string", "null"]}}
+      },
+      "AssemblyKillmailRef": {
+        "type": "object", "required": ["id", "killId", "occurredAt", "solarSystemId", "lossType", "killerId", "killerName", "victimId", "victimName"],
+        "properties": {
+          "id": {"type": "string"}, "killId": {"type": "string"}, "occurredAt": {"type": "string", "format": "date-time"},
+          "solarSystemId": {"type": "string"}, "lossType": {"type": "string"},
+          "killerId": {"type": "string"}, "killerName": {"type": ["string", "null"]},
+          "victimId": {"type": "string"}, "victimName": {"type": ["string", "null"]}
+        }
+      },
+      "KillAssembly": {
+        "type": "object", "required": ["id", "objectId", "name", "match"],
+        "properties": {
+          "id": {"type": "string"}, "objectId": {"type": "string"}, "name": {"type": ["string", "null"]},
+          "match": {"type": "string", "enum": ["inferred"]}
+        }
+      },
+      "Tribe": {
+        "type": "object",
+        "required": ["id", "name", "memberCount", "assemblyCount", "onlineAssemblyCount", "totalMaxOutputMw", "onlineMaxOutputMw", "activeCombatantCount", "killCount", "lossCount", "manifestCount", "eve"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": ["string", "null"]},
+          "memberCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "assemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "onlineAssemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "totalMaxOutputMw": {"type": "integer", "format": "int64", "minimum": 0},
+          "onlineMaxOutputMw": {"type": "integer", "format": "int64", "minimum": 0},
+          "activeCombatantCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "killCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "lossCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "manifestCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "eve": {"oneOf": [{"$ref": "#/components/schemas/CharacterEVE"}, {"type": "null"}]}
+        }
+      },
+      "TribePage": {
+        "type": "object", "required": ["items", "nextCursor", "total"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/Tribe"}},
+          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."},
+          "total": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "TribeDetail": {
+        "type": "object",
+        "required": ["id", "name", "memberCount", "assemblyCount", "killCount", "lossCount", "manifestCount", "eve", "combat", "infrastructure", "roster", "moduleMix", "topSystems", "rivalTribes", "manifestAllies", "eveFlow", "eveCounterparties", "lowFuelAssemblies", "recentFuelSiphons", "combatHours", "combatDays", "combatHeatmap", "opsTiming", "economyTiming", "members", "assemblies", "manifests", "kills", "losses"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": ["string", "null"]},
+          "memberCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "assemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "killCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "lossCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "manifestCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "eve": {"oneOf": [{"$ref": "#/components/schemas/CharacterEVE"}, {"type": "null"}]},
+          "combat": {"$ref": "#/components/schemas/CombatStats"},
+          "infrastructure": {"$ref": "#/components/schemas/InfrastructureStats"},
+          "roster": {"$ref": "#/components/schemas/TribeRosterStats"},
+          "moduleMix": {"type": "array", "items": {"$ref": "#/components/schemas/ModuleMixItem"}},
+          "topSystems": {"type": "array", "items": {"$ref": "#/components/schemas/SystemActivityItem"}},
+          "rivalTribes": {"type": "array", "items": {"$ref": "#/components/schemas/TribeRivalItem"}},
+          "manifestAllies": {"type": "array", "items": {"$ref": "#/components/schemas/ManifestRelationItem"}},
+          "eveFlow": {"oneOf": [{"$ref": "#/components/schemas/EveFlowStats"}, {"type": "null"}]},
+          "eveCounterparties": {"type": "array", "items": {"$ref": "#/components/schemas/EveCounterparty"}},
+          "lowFuelAssemblies": {"type": "array", "items": {"$ref": "#/components/schemas/LowFuelAssembly"}},
+          "recentFuelSiphons": {"type": "array", "items": {"$ref": "#/components/schemas/FuelSiphonEvent"}},
+          "combatHours": {"type": "array", "items": {"type": "integer", "format": "int64"}},
+          "combatDays": {"type": "array", "items": {"type": "integer", "format": "int64"}},
+          "combatHeatmap": {"type": "array", "items": {"type": "array", "items": {"type": "integer", "format": "int64"}}},
+          "opsTiming": {"$ref": "#/components/schemas/TimingSeries"},
+          "economyTiming": {"$ref": "#/components/schemas/TimingSeries"},
+          "members": {"type": "array", "items": {"$ref": "#/components/schemas/Character"}},
+          "assemblies": {"type": "array", "items": {"$ref": "#/components/schemas/Assembly"}},
+          "manifests": {"type": "array", "items": {"$ref": "#/components/schemas/Manifest"}},
+          "kills": {"type": "array", "items": {"$ref": "#/components/schemas/Kill"}},
+          "losses": {"type": "array", "items": {"$ref": "#/components/schemas/Kill"}}
         }
       },
       "CharacterPage": {
-        "type": "object", "required": ["items", "nextCursor"],
+        "type": "object", "required": ["items", "nextCursor", "total"],
         "properties": {
           "items": {"type": "array", "items": {"$ref": "#/components/schemas/Character"}},
-          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."}
+          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."},
+          "total": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "AssemblyPage": {
+        "type": "object", "required": ["items", "nextCursor", "total"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/Assembly"}},
+          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."},
+          "total": {"type": "integer", "format": "int64", "minimum": 0}
         }
       },
       "Kill": {
-        "type": "object", "required": ["id", "killId", "occurredAt", "solarSystemId", "lossType", "killerId", "victimId", "killerName", "victimName"],
+        "type": "object", "required": ["id", "killId", "occurredAt", "solarSystemId", "lossType", "killerId", "victimId", "killerName", "victimName", "killerTribeId", "killerTribeName", "victimTribeId", "victimTribeName", "assembly"],
         "properties": {
           "id": {"type": "string", "description": "Sui killmail object ID."},
           "killId": {"type": "string", "description": "Tenant-scoped killmail ID used to deduplicate counts."},
@@ -117,14 +933,20 @@
           "killerId": {"type": "string"},
           "victimId": {"type": "string"},
           "killerName": {"type": ["string", "null"]},
-          "victimName": {"type": ["string", "null"]}
+          "victimName": {"type": ["string", "null"]},
+          "killerTribeId": {"type": ["string", "null"]},
+          "killerTribeName": {"type": ["string", "null"]},
+          "victimTribeId": {"type": ["string", "null"]},
+          "victimTribeName": {"type": ["string", "null"]},
+          "assembly": {"oneOf": [{"$ref": "#/components/schemas/KillAssembly"}, {"type": "null"}]}
         }
       },
       "KillPage": {
-        "type": "object", "required": ["items", "nextCursor"],
+        "type": "object", "required": ["items", "nextCursor", "total"],
         "properties": {
           "items": {"type": "array", "items": {"$ref": "#/components/schemas/Kill"}},
-          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."}
+          "nextCursor": {"type": ["string", "null"], "description": "Null on the last page."},
+          "total": {"type": "integer", "format": "int64", "minimum": 0}
         }
       },
       "SystemCounts": {

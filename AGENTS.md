@@ -14,3 +14,5 @@ This repository is public. Keep credentials, private endpoints, operator-specifi
 ## Working with live data
 
 Use the authorized read-only role only when live verification is needed. Use explicit read-only transactions, short statement and lock timeouts, and bounded indexed queries. Prefer TimescaleDB chunk estimates to scanning entire event hypertables for exploratory counts. Verify schema and plans rather than treating this snapshot as a contract.
+
+- Keep filtering and sorting on native PostgreSQL keys (for example `tribeId`, `solarSystemId`, and allowlisted `sort`/`dir` columns). Enrich external display names (such as World API `tribeName`) only for the returned page rather than joining or filtering against external API names.
