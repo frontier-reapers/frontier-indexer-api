@@ -34,7 +34,7 @@ func TestOpenAPICoversDataRoutes(t *testing.T) {
 	if err := json.Unmarshal(openAPI, &spec); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{charactersPath, characterDetailPath, assembliesPath, assemblyDetailPath, manifestsPath, manifestDetailPath, tribesPath, tribeDetailPath, killsPath, bySystemPath, "/indexer/v1/status"} {
+	for _, path := range []string{charactersPath, characterDetailPath, assembliesPath, assemblyDetailPath, manifestsPath, manifestDetailPath, tribesPath, tribeDetailPath, overviewPath, searchPath, killsPath, bySystemPath, "/indexer/v1/status"} {
 		if spec.Paths[path]["get"] == nil {
 			t.Errorf("OpenAPI omits GET %s", path)
 		}

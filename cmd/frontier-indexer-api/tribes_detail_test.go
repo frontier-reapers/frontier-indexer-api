@@ -48,6 +48,8 @@ func assertTribeSortCursors(t *testing.T, h http.Handler) {
 		{"id", ""},
 		{"memberCount", "10"},
 		{"assemblyCount", "5"},
+		{"onlineMaxOutputMw", "0"},
+		{"activeCombatantCount", "0"},
 		{"killCount", "3"},
 		{"lossCount", "1"},
 		{"manifestCount", "2"},
@@ -98,9 +100,12 @@ func TestTribeDetailAndEnrichment(t *testing.T) {
 		if id == "1" {
 			return &tribeDetail{
 				ID: "1", MemberCount: 1,
-				Members:    []character{{ID: "10", TribeID: "1"}},
-				Assemblies: []assembly{{ID: "12", OwnerTribeID: strPtr("1")}},
-				Manifests:  []manifest{{ID: "0x11aa", OwnerTribeID: strPtr("1")}},
+				Members:        []character{{ID: "10", TribeID: "1"}},
+				Assemblies:     []assembly{{ID: "12", OwnerTribeID: strPtr("1")}},
+				Manifests:      []manifest{{ID: "0x11aa", OwnerTribeID: strPtr("1")}},
+				RivalTribes:    []tribeRivalItem{{TribeID: "1", KillCount: 1}},
+				ManifestAllies: []manifestRelationItem{{TribeID: "1", SharedManifestCount: 1, MemberCount: 1}},
+				ModuleMix:      []moduleMixItem{{TypeID: 95325, Count: 1}},
 			}, nil
 		}
 		if id == "999" {
@@ -137,12 +142,12 @@ func assertTribeDetailErrors(t *testing.T, h http.Handler) {
 			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, w.Code, tc.want)
 		}
 	}
-	enrichTribeDetail(t.Context(), nil, nil)
+	enrichTribeDetail(t.Context(), nil, nil, nil)
 }
 
 func assertTribesQuerySQL(t *testing.T) {
 	t.Helper()
-	for _, sortBy := range []string{"id", "memberCount", "assemblyCount", "killCount", "lossCount", "manifestCount", "eveBalance"} {
+	for _, sortBy := range []string{"id", "memberCount", "assemblyCount", "onlineMaxOutputMw", "activeCombatantCount", "killCount", "lossCount", "manifestCount", "eveBalance"} {
 		sql, args := buildTribesQuery("stillness", pageQuery{limit: 25, sortBy: sortBy, sortDir: "desc", after: cursor{ID: "1", Key: "5"}})
 		wantArgs := 7
 		if sortBy == "id" {

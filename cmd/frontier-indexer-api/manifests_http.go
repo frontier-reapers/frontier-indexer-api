@@ -46,24 +46,25 @@ type manifestAssemblyRef struct {
 }
 
 type manifestDetail struct {
-	ID                string                `json:"id"`
-	CapID             string                `json:"capId"`
-	CharactersTableID *string               `json:"charactersTableId"`
-	Status            string                `json:"status"`
-	Name              *string               `json:"name"`
-	Version           int64                 `json:"version"`
-	RosterVersion     int64                 `json:"rosterVersion"`
-	OwnerID           *string               `json:"ownerId"`
-	OwnerName         *string               `json:"ownerName"`
-	OwnerTribeID      *string               `json:"ownerTribeId"`
-	OwnerTribeName    *string               `json:"ownerTribeName"`
-	OwnerAddress      *string               `json:"ownerAddress"`
-	CreatedAt         *time.Time            `json:"createdAt"`
-	DeletedAt         *time.Time            `json:"deletedAt"`
-	MemberCount       int64                 `json:"memberCount"`
-	AssemblyCount     int64                 `json:"assemblyCount"`
-	Members           []manifestMember      `json:"members"`
-	Assemblies        []manifestAssemblyRef `json:"assemblies"`
+	ID                string                 `json:"id"`
+	CapID             string                 `json:"capId"`
+	CharactersTableID *string                `json:"charactersTableId"`
+	Status            string                 `json:"status"`
+	Name              *string                `json:"name"`
+	Version           int64                  `json:"version"`
+	RosterVersion     int64                  `json:"rosterVersion"`
+	OwnerID           *string                `json:"ownerId"`
+	OwnerName         *string                `json:"ownerName"`
+	OwnerTribeID      *string                `json:"ownerTribeId"`
+	OwnerTribeName    *string                `json:"ownerTribeName"`
+	OwnerAddress      *string                `json:"ownerAddress"`
+	CreatedAt         *time.Time             `json:"createdAt"`
+	DeletedAt         *time.Time             `json:"deletedAt"`
+	MemberCount       int64                  `json:"memberCount"`
+	AssemblyCount     int64                  `json:"assemblyCount"`
+	Members           []manifestMember       `json:"members"`
+	Assemblies        []manifestAssemblyRef  `json:"assemblies"`
+	History           []manifestHistoryEvent `json:"history"`
 }
 
 func validManifestID(id string) bool {
@@ -210,6 +211,10 @@ func enrichManifestDetail(ctx context.Context, resolver *tribeResolver, d *manif
 func normalizeManifestDetailSlices(d *manifestDetail) {
 	d.Members = nonNil(d.Members)
 	d.Assemblies = nonNil(d.Assemblies)
+	d.History = nonNil(d.History)
+	for i := range d.History {
+		d.History[i].Characters = nonNil(d.History[i].Characters)
+	}
 }
 
 func collectManifestTribeIDs(d *manifestDetail) []string {

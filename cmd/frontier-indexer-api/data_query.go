@@ -34,6 +34,7 @@ type pageQuery struct {
 	victimTribeID string
 	killer        string
 	victim        string
+	lossType      string
 	from          *time.Time
 	to            *time.Time
 	ownerID       string
@@ -56,6 +57,7 @@ type cursor struct {
 	VictimTribeID string `json:"victimTribeId,omitempty"`
 	Killer        string `json:"killer,omitempty"`
 	Victim        string `json:"victim,omitempty"`
+	LossType      string `json:"lossType,omitempty"`
 	From          int64  `json:"from,omitempty"`
 	To            int64  `json:"to,omitempty"`
 	OwnerID       string `json:"ownerId,omitempty"`
@@ -121,7 +123,7 @@ func applyCursor(values url.Values, tenant, kind string, q pageQuery, match func
 }
 
 func parseKillPage(raw, tenant string) (pageQuery, error) {
-	values, err := readQuery(raw, "limit", "page", "cursor", "solarSystemId", "killerId", "victimId", "killerTribeId", "victimTribeId", "killer", "victim", "from", "to", "sort", "dir")
+	values, err := readQuery(raw, "limit", "page", "cursor", "solarSystemId", "killerId", "victimId", "killerTribeId", "victimTribeId", "killer", "victim", "lossType", "from", "to", "sort", "dir")
 	if err != nil {
 		return pageQuery{}, err
 	}
@@ -172,7 +174,21 @@ func parseKillFilterValues(values url.Values, q pageQuery) (pageQuery, error) {
 	if q.victim, err = parseOptionalText(values, "victim"); err != nil {
 		return pageQuery{}, err
 	}
+	if q.lossType, err = parseOptionalLossType(values); err != nil {
+		return pageQuery{}, err
+	}
 	return parseKillTimeBounds(values, q)
+}
+
+func parseOptionalLossType(values url.Values) (string, error) {
+	if !values.Has("lossType") {
+		return "", nil
+	}
+	value := strings.ToUpper(strings.TrimSpace(values.Get("lossType")))
+	if value != "SHIP" && value != "STRUCTURE" {
+		return "", errQuery
+	}
+	return value, nil
 }
 
 func parseKillTimeBounds(values url.Values, q pageQuery) (pageQuery, error) {
@@ -413,7 +429,7 @@ func validDirection(value string) bool {
 
 func validSortField(value string) bool {
 	switch value {
-	case "id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "lossCount", "manifestCount", "eveBalance":
+	case "id", "name", "tribeId", "suiAddress", "assemblyCount", "onlineMaxOutputMw", "killCount", "lossCount", "manifestCount", "eveBalance":
 		return true
 	default:
 		return false
@@ -449,7 +465,7 @@ func validManifestSortField(value string) bool {
 
 func validTribeSortField(value string) bool {
 	switch value {
-	case "id", "memberCount", "assemblyCount", "killCount", "lossCount", "manifestCount", "eveBalance":
+	case "id", "memberCount", "assemblyCount", "onlineMaxOutputMw", "activeCombatantCount", "killCount", "lossCount", "manifestCount", "eveBalance":
 		return true
 	default:
 		return false
@@ -478,7 +494,7 @@ func cursorMatchesCharacterQuery(c cursor, q pageQuery) bool {
 func cursorMatchesKillParticipants(c cursor, q pageQuery) bool {
 	return c.KillerID == q.killerID && c.VictimID == q.victimID &&
 		c.KillerTribeID == q.killerTribeID && c.VictimTribeID == q.victimTribeID &&
-		c.Killer == q.killer && c.Victim == q.victim
+		c.Killer == q.killer && c.Victim == q.victim && c.LossType == q.lossType
 }
 
 func cursorMatchesKillQuery(c cursor, q pageQuery) bool {

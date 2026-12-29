@@ -21,16 +21,22 @@ func assertPostgresHTTPPayloads(t *testing.T, db *postgresStore) {
 func assertHTTPCharacters(t *testing.T, h http.Handler) {
 	t.Helper()
 	first := readResult[page[character]](t, callRoute(h, "GET", tenantRoute+"/characters?limit=1", ""))
-	if len(first.Items) != 1 || first.NextCursor == nil {
+	if len(first.Items) != 1 || first.NextCursor == nil || first.Items[0].ID != "10" || first.Items[0].TribeID != "1" {
 		t.Fatalf("unexpected first character page: %+v", first)
 	}
-	if first.Items[0].ID != "10" || first.Items[0].TribeID != "1" {
-		t.Fatalf("unexpected first character: %+v", first.Items[0])
-	}
 	assertName(t, first.Items[0].Name, "Fixture Pilot")
-	second := readResult[page[character]](t, callRoute(h, "GET", tenantRoute+"/characters?limit=1&cursor="+*first.NextCursor, ""))
-	if len(second.Items) != 1 || second.Items[0].ID != "11" || second.Items[0].Name != nil || second.NextCursor != nil {
-		t.Fatalf("unexpected final character page: %+v", second)
+	assertHTTPCharacterFollowup(t, h, *first.NextCursor)
+}
+
+func assertHTTPCharacterFollowup(t *testing.T, h http.Handler, cursor string) {
+	t.Helper()
+	second := readResult[page[character]](t, callRoute(h, "GET", tenantRoute+"/characters?limit=1&cursor="+cursor, ""))
+	if len(second.Items) != 1 || second.Items[0].ID != "11" || second.Items[0].Name != nil || second.NextCursor == nil {
+		t.Fatalf("unexpected second character page: %+v", second)
+	}
+	third := readResult[page[character]](t, callRoute(h, "GET", tenantRoute+"/characters?limit=1&cursor="+*second.NextCursor, ""))
+	if len(third.Items) != 1 || third.Items[0].ID != "13" || third.NextCursor != nil {
+		t.Fatalf("unexpected final character page: %+v", third)
 	}
 	other := readResult[page[character]](t, callRoute(h, "GET", "/indexer/v1/other/characters", ""))
 	if len(other.Items) != 1 {
@@ -80,7 +86,7 @@ func assertHTTPTribes(t *testing.T, h http.Handler) {
 		t.Fatalf("unexpected tribes payload: %+v", res)
 	}
 	detail := readResult[tribeDetail](t, callRoute(h, "GET", tenantRoute+"/tribes/1", ""))
-	if detail.MemberCount != 1 || detail.AssemblyCount != 1 || detail.KillCount != 3 || detail.ManifestCount != 1 {
+	if detail.MemberCount != 2 || detail.AssemblyCount != 1 || detail.KillCount != 3 || detail.ManifestCount != 1 {
 		t.Fatalf("unexpected tribe HTTP detail: %+v", detail)
 	}
 	charDetail := readResult[characterDetail](t, callRoute(h, "GET", tenantRoute+"/characters/10", ""))

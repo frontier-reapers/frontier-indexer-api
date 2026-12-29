@@ -152,6 +152,8 @@ type assemblyDetail struct {
 	OwnerTribeName *string              `json:"ownerTribeName"`
 	OwnerAddress   *string              `json:"ownerAddress"`
 	Online         *bool                `json:"online"`
+	PolicyOpen     *bool                `json:"policyOpen"`
+	PolicyStatus   *string              `json:"policyStatus"`
 	LastSettledAt  *time.Time           `json:"lastSettledAt"`
 	CreatedAt      *time.Time           `json:"createdAt"`
 	DestroyedAt    *time.Time           `json:"destroyedAt"`
@@ -162,6 +164,8 @@ type assemblyDetail struct {
 	FuelBays       []assemblyFuelBay    `json:"fuelBays"`
 	Inventories    []assemblyInventory  `json:"inventories"`
 	Dockings       assemblyDockings     `json:"dockings"`
+	PolicyRules    []assemblyPolicyRule `json:"policyRules"`
+	RecentEvents   []assemblyEvent      `json:"recentEvents"`
 	Killmail       *assemblyKillmailRef `json:"killmail"`
 	Manifest       *assemblyManifestRef `json:"manifest"`
 }
@@ -212,6 +216,8 @@ func normalizeDetailSlices(d *assemblyDetail) {
 	d.Inventories = nonNil(d.Inventories)
 	d.Dockings.DockedTo = nonNil(d.Dockings.DockedTo)
 	d.Dockings.DockedEntities = nonNil(d.Dockings.DockedEntities)
+	d.PolicyRules = nonNil(d.PolicyRules)
+	d.RecentEvents = nonNil(d.RecentEvents)
 	for i := range d.Generators {
 		d.Generators[i].SelectableFuelTypes = nonNil(d.Generators[i].SelectableFuelTypes)
 	}

@@ -290,8 +290,36 @@ func buildActiveManifestDetail(ctx context.Context, tx pgx.Tx, tenant string, c 
 	if d.Members, err = queryManifestMembers(ctx, tx, tenant, c.ID); err != nil {
 		return nil, err
 	}
-	d.Assemblies, err = queryManifestAssemblies(ctx, tx, tenant, c.ID)
+	if d.Assemblies, err = queryManifestAssemblies(ctx, tx, tenant, c.ID); err != nil {
+		return nil, err
+	}
+	d.History, err = queryManifestHistory(ctx, tx, c.ID)
 	return d, err
+}
+
+func queryManifestHistory(ctx context.Context, tx pgx.Tx, manifestID string) ([]manifestHistoryEvent, error) {
+	type row struct {
+		EventID        string
+		Kind           string
+		OccurredAt     time.Time
+		Name           *string
+		RosterVersion  *int64
+		CharacterCount *int64
+		Characters     []string
+	}
+	rows, err := queryTxRows[row](ctx, tx, manifestHistorySQL, manifestID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]manifestHistoryEvent, len(rows))
+	for i, r := range rows {
+		out[i] = manifestHistoryEvent{
+			EventID: r.EventID, Kind: r.Kind, OccurredAt: r.OccurredAt.UTC(),
+			Name: r.Name, RosterVersion: r.RosterVersion,
+			CharacterCount: r.CharacterCount, Characters: nonNil(r.Characters),
+		}
+	}
+	return out, nil
 }
 
 type manifestMemberRow struct {
@@ -386,11 +414,13 @@ func loadDeletedManifestDetail(ctx context.Context, tx pgx.Tx, tenant, id string
 		t := r.CreatedAt.UTC()
 		createdAt = &t
 	}
-	return &manifestDetail{
+	detail := &manifestDetail{
 		ID: r.ID, CapID: r.CapID, Status: "deleted", Name: r.Name,
 		OwnerID: r.OwnerID, OwnerName: r.OwnerName, OwnerTribeID: r.OwnerTribeID,
 		OwnerAddress: r.OwnerAddress, CreatedAt: createdAt, DeletedAt: &deletedAt,
-	}, nil
+	}
+	detail.History, _ = queryManifestHistory(ctx, tx, r.ID)
+	return detail, nil
 }
 
 const activeManifestCoreSQL = manifestBaseCTEs + `
@@ -524,3 +554,49 @@ WHERE d.manifest_id = $2
   )
 ORDER BY d.occurred_at DESC, d.event_id DESC
 LIMIT 1`
+
+const manifestHistorySQL = `
+SELECT event_id, kind, occurred_at, name, roster_version, character_count, characters
+FROM (
+    SELECT event_id, 'created' AS kind, occurred_at,
+           NULLIF(btrim(name), '') AS name,
+           NULL::bigint AS roster_version,
+           NULL::bigint AS character_count,
+           '{}'::text[] AS characters
+    FROM indexer.events_manifest_created
+    WHERE manifest_id = $1
+    UNION ALL
+    SELECT event_id, 'renamed' AS kind, occurred_at,
+           NULLIF(btrim(name), '') AS name,
+           NULL::bigint AS roster_version,
+           NULL::bigint AS character_count,
+           '{}'::text[] AS characters
+    FROM indexer.events_manifest_renamed
+    WHERE manifest_id = $1
+    UNION ALL
+    SELECT event_id, 'characters_added' AS kind, occurred_at,
+           NULL::text AS name,
+           NULL::bigint AS roster_version,
+           COALESCE(cardinality(characters), 0)::bigint AS character_count,
+           COALESCE(characters, '{}'::text[]) AS characters
+    FROM indexer.events_manifest_characters_added
+    WHERE manifest_id = $1
+    UNION ALL
+    SELECT event_id, 'characters_removed' AS kind, occurred_at,
+           NULL::text AS name,
+           roster_version,
+           COALESCE(cardinality(characters), 0)::bigint AS character_count,
+           COALESCE(characters, '{}'::text[]) AS characters
+    FROM indexer.events_manifest_characters_removed
+    WHERE manifest_id = $1
+    UNION ALL
+    SELECT event_id, 'deleted' AS kind, occurred_at,
+           NULL::text AS name,
+           NULL::bigint AS roster_version,
+           NULL::bigint AS character_count,
+           '{}'::text[] AS characters
+    FROM indexer.events_manifest_deleted
+    WHERE manifest_id = $1
+) AS ev
+ORDER BY occurred_at DESC, event_id DESC
+LIMIT 50`

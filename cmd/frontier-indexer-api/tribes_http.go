@@ -13,19 +13,35 @@ import (
 const detailListLimit = 50
 
 type tribeDetail struct {
-	ID            string        `json:"id"`
-	Name          *string       `json:"name"`
-	MemberCount   int64         `json:"memberCount"`
-	AssemblyCount int64         `json:"assemblyCount"`
-	KillCount     int64         `json:"killCount"`
-	LossCount     int64         `json:"lossCount"`
-	ManifestCount int64         `json:"manifestCount"`
-	EVE           *characterEVE `json:"eve"`
-	Members       []character   `json:"members"`
-	Assemblies    []assembly    `json:"assemblies"`
-	Manifests     []manifest    `json:"manifests"`
-	Kills         []kill        `json:"kills"`
-	Losses        []kill        `json:"losses"`
+	ID                string                 `json:"id"`
+	Name              *string                `json:"name"`
+	MemberCount       int64                  `json:"memberCount"`
+	AssemblyCount     int64                  `json:"assemblyCount"`
+	KillCount         int64                  `json:"killCount"`
+	LossCount         int64                  `json:"lossCount"`
+	ManifestCount     int64                  `json:"manifestCount"`
+	EVE               *characterEVE          `json:"eve"`
+	Combat            combatStats            `json:"combat"`
+	Infrastructure    infrastructureStats    `json:"infrastructure"`
+	Roster            tribeRosterStats       `json:"roster"`
+	ModuleMix         []moduleMixItem        `json:"moduleMix"`
+	TopSystems        []systemActivityItem   `json:"topSystems"`
+	RivalTribes       []tribeRivalItem       `json:"rivalTribes"`
+	ManifestAllies    []manifestRelationItem `json:"manifestAllies"`
+	EveFlow           *eveFlowStats          `json:"eveFlow"`
+	EveCounterparties []eveCounterparty      `json:"eveCounterparties"`
+	LowFuelAssemblies []lowFuelAssembly      `json:"lowFuelAssemblies"`
+	RecentFuelSiphons []fuelSiphonEvent      `json:"recentFuelSiphons"`
+	CombatHours       []int64                `json:"combatHours"`
+	CombatDays        []int64                `json:"combatDays"`
+	CombatHeatmap     [][]int64              `json:"combatHeatmap"`
+	OpsTiming         timingSeries           `json:"opsTiming"`
+	EconomyTiming     timingSeries           `json:"economyTiming"`
+	Members           []character            `json:"members"`
+	Assemblies        []assembly             `json:"assemblies"`
+	Manifests         []manifest             `json:"manifests"`
+	Kills             []kill                 `json:"kills"`
+	Losses            []kill                 `json:"losses"`
 }
 
 func (a dataAPI) listTribes(w http.ResponseWriter, r *http.Request, tenant string) {
@@ -101,6 +117,10 @@ func tribeAnchor(t tribe, q pageQuery) cursor {
 		out.Key = strconv.FormatInt(t.MemberCount, 10)
 	case "assemblyCount":
 		out.Key = strconv.FormatInt(t.AssemblyCount, 10)
+	case "onlineMaxOutputMw":
+		out.Key = strconv.FormatInt(t.OnlineMaxOutputMw, 10)
+	case "activeCombatantCount":
+		out.Key = strconv.FormatInt(t.ActiveCombatantCount, 10)
 	case "killCount":
 		out.Key = strconv.FormatInt(t.KillCount, 10)
 	case "lossCount":
@@ -151,29 +171,63 @@ func (a dataAPI) tribeDetail(w http.ResponseWriter, r *http.Request, tenant stri
 		writeError(w, http.StatusServiceUnavailable, "indexer_unavailable")
 		return
 	}
-	enrichTribeDetail(r.Context(), a.tribes, detail)
+	enrichTribeDetail(r.Context(), a.tribes, a.types, detail)
 	respondJSON(w, http.StatusOK, detail)
 }
 
-func enrichTribeDetail(ctx context.Context, resolver *tribeResolver, d *tribeDetail) {
+func enrichTribeDetail(ctx context.Context, resolver *tribeResolver, types *typeResolver, d *tribeDetail) {
 	if d == nil {
 		return
 	}
 	normalizeTribeDetailSlices(d)
+	enrichTribeRelations(ctx, resolver, d)
+	if types != nil {
+		enrichTribeTypes(ctx, types, d)
+	}
+}
+
+func enrichTribeTypes(ctx context.Context, types *typeResolver, d *tribeDetail) {
+	ids := append(collectModuleMixTypeIDs(d.ModuleMix), collectFuelAlertTypeIDs(d.LowFuelAssemblies, d.RecentFuelSiphons)...)
+	if len(ids) == 0 {
+		return
+	}
+	info := types.resolveMany(ctx, ids)
+	applyModuleMixTypes(d.ModuleMix, info)
+	applyFuelAlertTypes(d.LowFuelAssemblies, d.RecentFuelSiphons, info)
+}
+
+func enrichTribeRelations(ctx context.Context, resolver *tribeResolver, d *tribeDetail) {
 	if resolver == nil {
 		return
 	}
-	ids := collectTribeDetailIDs(d)
-	names := resolver.resolveMany(ctx, ids)
-	if name, ok := names[d.ID]; ok && name != "" {
-		d.Name = optionalString(name)
+	names := resolver.resolveMany(ctx, collectTribeDetailIDs(d))
+	applyTribeName(&d.Name, d.ID, names)
+	for i := range d.RivalTribes {
+		applyTribeName(&d.RivalTribes[i].TribeName, d.RivalTribes[i].TribeID, names)
 	}
+	for i := range d.ManifestAllies {
+		applyTribeName(&d.ManifestAllies[i].TribeName, d.ManifestAllies[i].TribeID, names)
+	}
+	applyCounterpartyTribeNames(d.EveCounterparties, names)
+	applyFuelAlertTribeNames(d.LowFuelAssemblies, d.RecentFuelSiphons, names)
+	applyKillTribeNames(d.Kills, names)
+	applyKillTribeNames(d.Losses, names)
 	enrichCharacters(ctx, resolver, names, d.Members)
 	enrichAssemblies(ctx, resolver, names, d.Assemblies)
 	enrichManifests(ctx, resolver, names, d.Manifests)
 }
 
 func normalizeTribeDetailSlices(d *tribeDetail) {
+	d.ModuleMix = nonNil(d.ModuleMix)
+	d.TopSystems = nonNil(d.TopSystems)
+	d.RivalTribes = nonNil(d.RivalTribes)
+	d.ManifestAllies = nonNil(d.ManifestAllies)
+	d.EveCounterparties = nonNil(d.EveCounterparties)
+	d.LowFuelAssemblies = nonNil(d.LowFuelAssemblies)
+	d.RecentFuelSiphons = nonNil(d.RecentFuelSiphons)
+	ensureCombatTimingSlices(&d.CombatHours, &d.CombatDays, &d.CombatHeatmap)
+	ensureTimingSeries(&d.OpsTiming)
+	ensureTimingSeries(&d.EconomyTiming)
 	d.Members = nonNil(d.Members)
 	d.Assemblies = nonNil(d.Assemblies)
 	d.Manifests = nonNil(d.Manifests)
@@ -196,5 +250,15 @@ func collectTribeDetailIDs(d *tribeDetail) []string {
 			ids = append(ids, *mn.OwnerTribeID)
 		}
 	}
+	for _, r := range d.RivalTribes {
+		ids = append(ids, r.TribeID)
+	}
+	for _, ma := range d.ManifestAllies {
+		ids = append(ids, ma.TribeID)
+	}
+	ids = append(ids, collectCounterpartyTribeIDs(d.EveCounterparties)...)
+	ids = append(ids, collectFuelAlertTribeIDs(d.LowFuelAssemblies, d.RecentFuelSiphons)...)
+	ids = append(ids, collectKillTribeIDs(d.Kills)...)
+	ids = append(ids, collectKillTribeIDs(d.Losses)...)
 	return ids
 }

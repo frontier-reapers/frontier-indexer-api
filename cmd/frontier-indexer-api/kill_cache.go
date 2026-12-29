@@ -58,43 +58,68 @@ func systemKillsKey(tenant string, values url.Values, window timeWindow) string 
 	return "frontier:system-kills:v1|" + tenant + "|" + from + "|" + to
 }
 
+func overviewCacheKey(tenant, window string) string {
+	return "frontier:overview:v1|" + tenant + "|" + window
+}
+
+func validSystemKills(s systemKills) bool {
+	return s.From.Before(s.To) && s.Items != nil
+}
+
 func (c *killCache) get(ctx context.Context, key string, load func(context.Context) (systemKills, error)) (systemKills, error) {
+	return cachedGet(ctx, c, key, validSystemKills, load)
+}
+
+func cachedGet[T any](ctx context.Context, c *killCache, key string, valid func(T) bool, load func(context.Context) (T, error)) (T, error) {
+	var zero T
 	if c == nil {
 		return load(ctx)
 	}
 	if err := ctx.Err(); err != nil {
-		return systemKills{}, err
+		return zero, err
 	}
 	pending := c.loads.DoChan(key, func() (any, error) {
 		// One tab disconnecting must not cancel the shared load. PostgreSQL
 		// independently bounds the query; Valkey operations have short deadlines.
-		return c.fetch(context.WithoutCancel(ctx), key, load)
+		return cachedFetch(context.WithoutCancel(ctx), c, key, valid, load)
 	})
 	select {
 	case <-ctx.Done():
-		return systemKills{}, ctx.Err()
+		return zero, ctx.Err()
 	case result := <-pending:
-		return result.Val.(systemKills), result.Err
+		return result.Val.(T), result.Err
 	}
 }
 
-func (c *killCache) fetch(ctx context.Context, key string, load func(context.Context) (systemKills, error)) (systemKills, error) {
-	readCtx, cancelRead := context.WithTimeout(ctx, killCacheTimeout)
-	payload, err := c.backend.read(readCtx, key)
-	cancelRead()
-	var cached systemKills
-	if err == nil && len(payload) <= killCacheMaxSize && json.Unmarshal(payload, &cached) == nil &&
-		cached.From.Before(cached.To) && cached.Items != nil {
+func cachedFetch[T any](ctx context.Context, c *killCache, key string, valid func(T) bool, load func(context.Context) (T, error)) (T, error) {
+	if cached, ok := readCachedEntry(ctx, c.backend, key, valid); ok {
 		return cached, nil
 	}
 	fresh, err := load(ctx)
 	if err != nil {
 		return fresh, err
 	}
-	if payload, err := json.Marshal(fresh); err == nil && len(payload) <= killCacheMaxSize {
-		writeCtx, cancelWrite := context.WithTimeout(ctx, killCacheTimeout)
-		defer cancelWrite()
-		_ = c.backend.write(writeCtx, key, payload, killCacheTTL)
-	}
+	writeCachedEntry(ctx, c.backend, key, fresh)
 	return fresh, nil
+}
+
+func readCachedEntry[T any](ctx context.Context, backend killCacheBackend, key string, valid func(T) bool) (T, bool) {
+	var cached T
+	readCtx, cancel := context.WithTimeout(ctx, killCacheTimeout)
+	defer cancel()
+	payload, err := backend.read(readCtx, key)
+	if err != nil || len(payload) > killCacheMaxSize || json.Unmarshal(payload, &cached) != nil || !valid(cached) {
+		return cached, false
+	}
+	return cached, true
+}
+
+func writeCachedEntry[T any](ctx context.Context, backend killCacheBackend, key string, value T) {
+	payload, err := json.Marshal(value)
+	if err != nil || len(payload) > killCacheMaxSize {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, killCacheTimeout)
+	defer cancel()
+	_ = backend.write(writeCtx, key, payload, killCacheTTL)
 }

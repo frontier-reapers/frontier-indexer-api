@@ -19,6 +19,8 @@ type activeAssemblyCore struct {
 	OwnerTribeID  *string
 	OwnerAddress  *string
 	Online        *bool
+	PolicyOpen    *bool
+	PolicyStatus  *string
 	LastSettledMs *int64
 	GridID        *string
 	SectionsTbl   *string
@@ -54,7 +56,7 @@ func loadActiveAssemblyCore(ctx context.Context, tx pgx.Tx, tenant, id string) (
 	err := tx.QueryRow(ctx, activeAssemblyCoreSQL, tenant, id).Scan(
 		&c.ID, &c.ObjectID, &c.Name, &c.Description, &c.URL,
 		&c.OwnerID, &c.OwnerName, &c.OwnerTribeID, &c.OwnerAddress,
-		&c.Online, &c.LastSettledMs, &c.GridID, &c.SectionsTbl, &c.ModToSecTbl,
+		&c.Online, &c.PolicyOpen, &c.PolicyStatus, &c.LastSettledMs, &c.GridID, &c.SectionsTbl, &c.ModToSecTbl,
 	)
 	return c, err
 }
@@ -72,6 +74,8 @@ func buildActiveAssemblyDetail(ctx context.Context, tx pgx.Tx, c activeAssemblyC
 		OwnerTribeID:  c.OwnerTribeID,
 		OwnerAddress:  c.OwnerAddress,
 		Online:        c.Online,
+		PolicyOpen:    c.PolicyOpen,
+		PolicyStatus:  c.PolicyStatus,
 		LastSettledAt: millisToUTC(c.LastSettledMs),
 	}
 	d.CreatedAt = queryEntityCreatedAt(ctx, tx, c.ObjectID)
@@ -89,8 +93,32 @@ func buildActiveAssemblyDetail(ctx context.Context, tx pgx.Tx, c activeAssemblyC
 		return nil, err
 	}
 	d.Dockings, err = queryActiveDockings(ctx, tx, c.ObjectID)
+	if err != nil {
+		return nil, err
+	}
+	if d.PolicyRules, err = queryAssemblyPolicyRules(ctx, tx, c.ObjectID); err != nil {
+		return nil, err
+	}
+	if d.RecentEvents, err = queryAssemblyRecentEvents(ctx, tx, c.ObjectID); err != nil {
+		return nil, err
+	}
 	d.Manifest = queryActiveAssemblyManifest(ctx, tx, c.ObjectID)
-	return d, err
+	return d, nil
+}
+
+func queryAssemblyPolicyRules(ctx context.Context, tx pgx.Tx, entityID string) ([]assemblyPolicyRule, error) {
+	return queryTxRows[assemblyPolicyRule](ctx, tx, assemblyPolicyRulesSQL, entityID)
+}
+
+func queryAssemblyRecentEvents(ctx context.Context, tx pgx.Tx, entityID string) ([]assemblyEvent, error) {
+	rows, err := queryTxRows[assemblyEvent](ctx, tx, assemblyRecentEventsSQL, entityID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i].OccurredAt = rows[i].OccurredAt.UTC()
+	}
+	return rows, nil
 }
 
 func fillActivePowerComponents(ctx context.Context, tx pgx.Tx, d *assemblyDetail, gridID, modToSecTbl *string) error {
@@ -367,6 +395,7 @@ func loadDestroyedAssemblyDetail(ctx context.Context, tx pgx.Tx, tenant, id stri
 	}
 	d.Killmail = queryDestroyedKillmail(ctx, tx, tenant, d.OwnerID, destroyedAt)
 	d.Manifest = queryDestroyedAssemblyManifest(ctx, tx, del.EntityID, destroyedAt)
+	d.RecentEvents, _ = queryAssemblyRecentEvents(ctx, tx, del.EntityID)
 	return d, nil
 }
 
@@ -558,7 +587,7 @@ const activeAssemblyCoreSQL = `
 SELECT e.item_id, e.id,
        NULLIF(btrim(m.name), ''), NULLIF(btrim(m.description), ''), NULLIF(btrim(m.url), ''),
        oc.item_id, NULLIF(btrim(om.name), ''), NULLIF(oci.tribe_id, ''), NULLIF(ac.owner_address, ''),
-       pg.on_at_last_settled, pg.last_settled_ms, pg.id,
+       pg.on_at_last_settled, ep.open, NULLIF(btrim(ep.status), ''), pg.last_settled_ms, pg.id,
        cl.sections_table_id, cl.module_to_section_table_id
 FROM indexer.entities AS e
 LEFT JOIN indexer.character_identities AS self_char ON self_char.entity_id = e.id
@@ -568,6 +597,7 @@ LEFT JOIN indexer.entities AS oc ON oc.id = ac.owner_address AND oc.tenant = e.t
 LEFT JOIN indexer.character_identities AS oci ON oci.entity_id = oc.id
 LEFT JOIN indexer.entity_metadata AS om ON om.entity_id = oc.id
 LEFT JOIN indexer.power_grids AS pg ON pg.entity_id = e.id
+LEFT JOIN indexer.entity_policies AS ep ON ep.entity_id = e.id
 LEFT JOIN indexer.creation_layouts AS cl ON cl.entity_id = e.id
 WHERE e.tenant = $1
   AND self_char.entity_id IS NULL
@@ -580,6 +610,91 @@ FROM indexer.events_entity_created
 WHERE entity_id = $1
 ORDER BY occurred_at ASC
 LIMIT 1`
+
+const assemblyPolicyRulesSQL = `
+SELECT permission, action, requirement_index, type_name, module_name, struct_name
+FROM indexer.entity_policy_rules
+WHERE entity_id = $1
+ORDER BY permission, action, requirement_index
+LIMIT 100`
+
+const assemblyRecentEventsSQL = `
+SELECT event_id, kind, summary, occurred_at
+FROM (
+    SELECT event_id, 'entity_created' AS kind, 'Entity created' AS summary, occurred_at
+    FROM indexer.events_entity_created
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'entity_deleted', 'Entity destroyed', occurred_at
+    FROM indexer.events_entity_deleted
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'metadata_changed', COALESCE('Renamed to ' || NULLIF(btrim(name), ''), 'Metadata updated'), occurred_at
+    FROM indexer.events_metadata_changed
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'power_toggled', CASE WHEN is_on THEN 'Power brought online' ELSE 'Power taken offline' END, occurred_at
+    FROM indexer.events_power_toggled
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'fuel_added', 'Fuel added (bay ' || fuel_bay_id::text || ', +' || amount::text || ')', occurred_at
+    FROM indexer.events_fuel_added
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'fuel_withdrawn', 'Fuel withdrawn (-' || quantity::text || ')', occurred_at
+    FROM indexer.events_fuel_withdrawn
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'fuel_siphoned', 'Fuel siphoned (bay ' || fuel_bay_id::text || ', -' || quantity::text || ')', occurred_at
+    FROM indexer.events_fuel_siphoned
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'docked', 'Entity docked', occurred_at
+    FROM indexer.events_entity_docked
+    WHERE target_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'undocked', 'Entity undocked', occurred_at
+    FROM indexer.events_entity_undocked
+    WHERE target_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'item_deposited', 'Item deposited (×' || quantity::text || ')', occurred_at
+    FROM indexer.events_item_deposited
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'item_withdrawn', 'Item withdrawn (×' || quantity::text || ')', occurred_at
+    FROM indexer.events_item_withdrawn
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'items_deposited', 'Batch deposited (×' || quantity::text || ')', occurred_at
+    FROM indexer.events_items_deposited
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'items_withdrawn', 'Batch withdrawn (×' || quantity::text || ')', occurred_at
+    FROM indexer.events_items_withdrawn
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'manifest_attached', 'Access manifest attached', occurred_at
+    FROM indexer.events_access_manifest_attached
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'manifest_detached', 'Access manifest detached', occurred_at
+    FROM indexer.events_access_manifest_detached
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'policy_open_changed', CASE WHEN open THEN 'Policy set to open' ELSE 'Policy set to restricted' END, occurred_at
+    FROM indexer.events_access_open_changed
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'policy_status_changed', 'Policy status: ' || status, occurred_at
+    FROM indexer.events_access_status_changed
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+    UNION ALL
+    SELECT event_id, 'policy_rule_changed', 'Policy rule ' || permission || CASE WHEN action IS NOT NULL AND action <> '' THEN ':' || action ELSE '' END || CASE WHEN is_set THEN ' set' ELSE ' cleared' END, occurred_at
+    FROM indexer.events_access_rule_changed
+    WHERE entity_id = $1 AND occurred_at >= now() - INTERVAL '30 days'
+) AS ev
+ORDER BY occurred_at DESC, event_id DESC
+LIMIT 25`
 
 const activeSectionsSQL = `
 SELECT section_id::text, COALESCE(cardinality(module_ids), 0)::bigint

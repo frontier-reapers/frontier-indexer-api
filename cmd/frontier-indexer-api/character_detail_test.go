@@ -14,11 +14,14 @@ func sampleCharacterDetail() *characterDetail {
 		ID: "10", ObjectID: "0xaa01", Status: "active", Name: strPtr("Fixture Pilot"),
 		TribeID: "1", SuiAddress: "0x1111", CreatedAt: &now,
 		AssemblyCount: 1, KillCount: 2, LossCount: 1, ManifestCount: 1,
-		TribeHistory: []characterTribeEvent{{TribeID: "1", Event: "created", OccurredAt: now}},
-		Assemblies:   []assembly{{ID: "12", ObjectID: "0xdd01", OwnerTribeID: strPtr("1")}},
-		Manifests:    []characterManifestRef{{ID: "0x11aa", Name: strPtr("Docking List"), Role: "owner"}},
-		Kills:        []kill{{ID: "k1", OccurredAt: now}},
-		Losses:       []kill{{ID: "k2", OccurredAt: now}},
+		TribeHistory:           []characterTribeEvent{{TribeID: "1", Event: "created", OccurredAt: now}},
+		ModuleMix:              []moduleMixItem{{TypeID: 95325, Count: 2}},
+		Rivals:                 []characterRivalItem{{ID: "11", TribeID: strPtr("1"), KillCount: 2}},
+		ExternalManifestTribes: []manifestRelationItem{{TribeID: "1", SharedManifestCount: 1, MemberCount: 2}},
+		Assemblies:             []assembly{{ID: "12", ObjectID: "0xdd01", OwnerTribeID: strPtr("1")}},
+		Manifests:              []characterManifestRef{{ID: "0x11aa", Name: strPtr("Docking List"), Role: "owner"}},
+		Kills:                  []kill{{ID: "k1", OccurredAt: now}},
+		Losses:                 []kill{{ID: "k2", OccurredAt: now}},
 	}
 }
 
@@ -77,14 +80,26 @@ func TestEnrichCharacterDetailAndHelpers(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(srv.Close)
+	typeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/types/95325" {
+			_, _ = w.Write([]byte(`{"name":"Turret Array","groupName":"Defense"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(typeSrv.Close)
 	resolver := newTribeResolver(srv.URL, nil, srv.Client())
+	types := newTypeResolver(typeSrv.URL, nil, typeSrv.Client())
 	d := sampleCharacterDetail()
-	enrichCharacterDetail(t.Context(), resolver, d)
+	enrichCharacterDetail(t.Context(), resolver, types, d)
 	assertName(t, d.TribeName, "Vanguard")
 	assertName(t, d.TribeHistory[0].TribeName, "Vanguard")
 	assertName(t, d.Assemblies[0].OwnerTribeName, "Vanguard")
-	enrichCharacterDetail(t.Context(), nil, nil)
-	enrichCharacterDetail(t.Context(), nil, d)
+	assertName(t, d.Rivals[0].TribeName, "Vanguard")
+	assertName(t, d.ExternalManifestTribes[0].TribeName, "Vanguard")
+	assertName(t, d.ModuleMix[0].TypeName, "Turret Array")
+	enrichCharacterDetail(t.Context(), nil, nil, nil)
+	enrichCharacterDetail(t.Context(), nil, nil, d)
 	if manifestRole(true, true) != "owner_and_member" || manifestRole(true, false) != "owner" || manifestRole(false, true) != "member" {
 		t.Fatal("unexpected manifestRole mapping")
 	}

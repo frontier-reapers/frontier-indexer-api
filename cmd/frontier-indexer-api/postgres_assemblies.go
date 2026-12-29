@@ -14,6 +14,8 @@ type assemblyRow struct {
 	OwnerTribeID   *string
 	OwnerAddress   *string
 	Online         *bool
+	PolicyOpen     *bool
+	PolicyStatus   *string
 	LastSettledMs  *int64
 	SectionCount   int64
 	ModuleCount    int64
@@ -38,6 +40,8 @@ func (r assemblyRow) toAssembly() assembly {
 		OwnerTribeID:   r.OwnerTribeID,
 		OwnerAddress:   r.OwnerAddress,
 		Online:         r.Online,
+		PolicyOpen:     r.PolicyOpen,
+		PolicyStatus:   r.PolicyStatus,
 		LastSettledAt:  settled,
 		SectionCount:   r.SectionCount,
 		ModuleCount:    r.ModuleCount,
@@ -57,6 +61,7 @@ LEFT JOIN indexer.entities AS oc ON oc.id = ac.owner_address AND oc.tenant = e.t
 LEFT JOIN indexer.character_identities AS oci ON oci.entity_id = oc.id
 LEFT JOIN indexer.entity_metadata AS om ON om.entity_id = oc.id
 LEFT JOIN indexer.power_grids AS pg ON pg.entity_id = e.id
+LEFT JOIN indexer.entity_policies AS ep ON ep.entity_id = e.id
 WHERE e.tenant = $1
   AND self_char.entity_id IS NULL
   AND ($2::text = '' OR e.item_id = $2 OR strpos(lower(e.id), lower($2)) > 0 OR strpos(lower(m.name), lower($2)) > 0)
@@ -95,7 +100,10 @@ WITH page AS MATERIALIZED (
            oc.item_id AS owner_id, NULLIF(btrim(om.name), '') AS owner_name,
            NULLIF(oci.tribe_id, '') AS owner_tribe_id,
            NULLIF(ac.owner_address, '') AS owner_address,
-           pg.on_at_last_settled AS online, pg.last_settled_ms, pg.id AS grid_id
+           pg.on_at_last_settled AS online,
+           ep.open AS policy_open,
+           NULLIF(btrim(ep.status), '') AS policy_status,
+           pg.last_settled_ms, pg.id AS grid_id
     ` + assemblyFromSQL + `
       AND (NOT $9::boolean OR ` + order.after + `)
     ORDER BY ` + order.orderBy + `
@@ -104,7 +112,7 @@ WITH page AS MATERIALIZED (
     SELECT *, row_number() OVER () AS ord FROM page
 )
 SELECT op.item_id, op.id, op.name, op.owner_id, op.owner_name, op.owner_tribe_id,
-       op.owner_address, op.online, op.last_settled_ms,
+       op.owner_address, op.online, op.policy_open, op.policy_status, op.last_settled_ms,
        COALESCE(cardinality(cl.section_ids), 0)::bigint,
        COALESCE(pm.cnt, 0)::bigint,
        COALESCE(pgg.cnt, 0)::bigint,

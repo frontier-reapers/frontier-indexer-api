@@ -19,6 +19,8 @@ const (
 	manifestDetailPath  = "/indexer/v1/{tenant}/manifests/{id}"
 	tribesPath          = "/indexer/v1/{tenant}/tribes"
 	tribeDetailPath     = "/indexer/v1/{tenant}/tribes/{id}"
+	overviewPath        = "/indexer/v1/{tenant}/overview"
+	searchPath          = "/indexer/v1/{tenant}/search"
 	killsPath           = "/indexer/v1/{tenant}/kills"
 	bySystemPath        = "/indexer/v1/{tenant}/kills/by-solarsystem"
 )
@@ -31,17 +33,20 @@ type characterEVE struct {
 }
 
 type character struct {
-	ID            string        `json:"id"`
-	ObjectID      string        `json:"-"`
-	Name          *string       `json:"name"`
-	TribeID       string        `json:"tribeId"`
-	TribeName     *string       `json:"tribeName"`
-	SuiAddress    string        `json:"suiAddress"`
-	AssemblyCount int64         `json:"assemblyCount"`
-	KillCount     int64         `json:"killCount"`
-	LossCount     int64         `json:"lossCount"`
-	ManifestCount int64         `json:"manifestCount"`
-	EVE           *characterEVE `json:"eve"`
+	ID                  string        `json:"id"`
+	ObjectID            string        `json:"-"`
+	Name                *string       `json:"name"`
+	TribeID             string        `json:"tribeId"`
+	TribeName           *string       `json:"tribeName"`
+	SuiAddress          string        `json:"suiAddress"`
+	AssemblyCount       int64         `json:"assemblyCount"`
+	OnlineAssemblyCount int64         `json:"onlineAssemblyCount"`
+	MaxOutputMw         int64         `json:"maxOutputMw"`
+	OnlineMaxOutputMw   int64         `json:"onlineMaxOutputMw"`
+	KillCount           int64         `json:"killCount"`
+	LossCount           int64         `json:"lossCount"`
+	ManifestCount       int64         `json:"manifestCount"`
+	EVE                 *characterEVE `json:"eve"`
 }
 
 type killAssembly struct {
@@ -52,16 +57,20 @@ type killAssembly struct {
 }
 
 type kill struct {
-	ID            string        `json:"id"`
-	KillID        string        `json:"killId"`
-	OccurredAt    time.Time     `json:"occurredAt"`
-	SolarSystemID string        `json:"solarSystemId"`
-	LossType      string        `json:"lossType"`
-	KillerID      string        `json:"killerId"`
-	VictimID      string        `json:"victimId"`
-	KillerName    *string       `json:"killerName"`
-	VictimName    *string       `json:"victimName"`
-	Assembly      *killAssembly `json:"assembly"`
+	ID              string        `json:"id"`
+	KillID          string        `json:"killId"`
+	OccurredAt      time.Time     `json:"occurredAt"`
+	SolarSystemID   string        `json:"solarSystemId"`
+	LossType        string        `json:"lossType"`
+	KillerID        string        `json:"killerId"`
+	VictimID        string        `json:"victimId"`
+	KillerName      *string       `json:"killerName"`
+	VictimName      *string       `json:"victimName"`
+	KillerTribeID   *string       `json:"killerTribeId"`
+	KillerTribeName *string       `json:"killerTribeName"`
+	VictimTribeID   *string       `json:"victimTribeId"`
+	VictimTribeName *string       `json:"victimTribeName"`
+	Assembly        *killAssembly `json:"assembly"`
 }
 
 type systemCount struct {
@@ -78,6 +87,8 @@ type indexerStore interface {
 	manifestDetail(context.Context, string, string) (*manifestDetail, error)
 	tribes(context.Context, string, pageQuery) ([]tribe, int64, error)
 	tribeDetail(context.Context, string, string) (*tribeDetail, error)
+	overview(context.Context, string, overviewWindow) (*chainOverview, error)
+	search(context.Context, string, string) (*chainSearchResult, error)
 	kills(context.Context, string, pageQuery) ([]kill, int64, error)
 	killsBySystem(context.Context, string, timeWindow) ([]systemCount, error)
 }
@@ -100,6 +111,8 @@ func registerDataRoutes(mux *http.ServeMux, tenants map[string]struct{}, store i
 	mux.HandleFunc(manifestDetailPath, a.endpoint(a.manifestDetail))
 	mux.HandleFunc(tribesPath, a.endpoint(a.listTribes))
 	mux.HandleFunc(tribeDetailPath, a.endpoint(a.tribeDetail))
+	mux.HandleFunc(overviewPath, a.endpoint(a.overview))
+	mux.HandleFunc(searchPath, a.endpoint(a.search))
 	mux.HandleFunc(killsPath, a.endpoint(a.kills))
 	mux.HandleFunc(bySystemPath, a.endpoint(a.killsBySystem))
 }
@@ -203,6 +216,8 @@ func setCharacterNumericAnchor(out *cursor, c character, sortBy string) {
 	switch sortBy {
 	case "assemblyCount":
 		out.Key = strconv.FormatInt(c.AssemblyCount, 10)
+	case "onlineMaxOutputMw":
+		out.Key = strconv.FormatInt(c.OnlineMaxOutputMw, 10)
 	case "killCount":
 		out.Key = strconv.FormatInt(c.KillCount, 10)
 	case "lossCount":
@@ -228,18 +243,25 @@ func (a dataAPI) kills(w http.ResponseWriter, r *http.Request, tenant string) {
 		writeError(w, http.StatusServiceUnavailable, "indexer_unavailable")
 		return
 	}
-	respondJSON(w, http.StatusOK, buildKillPage(tenant, q, items, total))
+	respondJSON(w, http.StatusOK, buildKillPage(r.Context(), a.tribes, tenant, q, items, total))
 }
 
-func buildKillPage(tenant string, q pageQuery, items []kill, total int64) page[kill] {
-	result := page[kill]{Items: nonNil(items), Total: total}
-	if len(items) > q.limit {
-		result.Items = items[:q.limit]
-		c := killAnchor(items[q.limit-1], q)
+func buildKillPage(ctx context.Context, resolver *tribeResolver, tenant string, q pageQuery, items []kill, total int64) page[kill] {
+	visible := nonNil(items)
+	hasNext := len(items) > q.limit
+	if hasNext {
+		visible = items[:q.limit]
+	}
+	if resolver != nil && len(visible) > 0 {
+		applyKillTribeNames(visible, resolver.resolveMany(ctx, collectKillTribeIDs(visible)))
+	}
+	result := page[kill]{Items: visible, Total: total}
+	if hasNext {
+		c := killAnchor(visible[len(visible)-1], q)
 		c.Tenant, c.Kind, c.Filter = tenant, "kills", q.filter
 		c.KillerID, c.VictimID = q.killerID, q.victimID
 		c.KillerTribeID, c.VictimTribeID = q.killerTribeID, q.victimTribeID
-		c.Killer, c.Victim = q.killer, q.victim
+		c.Killer, c.Victim, c.LossType = q.killer, q.victim, q.lossType
 		c.From, c.To = timeMicroOrZero(q.from), timeMicroOrZero(q.to)
 		encoded := c.encode()
 		result.NextCursor = &encoded

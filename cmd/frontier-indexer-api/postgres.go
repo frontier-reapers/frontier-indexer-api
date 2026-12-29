@@ -77,19 +77,22 @@ func pageOffset(q pageQuery) int {
 }
 
 type characterRow struct {
-	ID            string
-	ObjectID      string
-	Name          *string
-	TribeID       string
-	SuiAddress    string
-	AssemblyCount int64
-	KillCount     int64
-	LossCount     int64
-	ManifestCount int64
-	EVEBalance    *string
-	EVEDecimals   *int16
-	EVESymbol     *string
-	EVECoinCount  int64
+	ID                  string
+	ObjectID            string
+	Name                *string
+	TribeID             string
+	SuiAddress          string
+	AssemblyCount       int64
+	OnlineAssemblyCount int64
+	MaxOutputMw         int64
+	OnlineMaxOutputMw   int64
+	KillCount           int64
+	LossCount           int64
+	ManifestCount       int64
+	EVEBalance          *string
+	EVEDecimals         *int16
+	EVESymbol           *string
+	EVECoinCount        int64
 }
 
 func (db *postgresStore) characters(ctx context.Context, tenant string, q pageQuery) ([]character, int64, error) {
@@ -108,16 +111,19 @@ func (db *postgresStore) characters(ctx context.Context, tenant string, q pageQu
 
 func (r characterRow) toCharacter() character {
 	return character{
-		ID:            r.ID,
-		ObjectID:      r.ObjectID,
-		Name:          r.Name,
-		TribeID:       r.TribeID,
-		SuiAddress:    r.SuiAddress,
-		AssemblyCount: r.AssemblyCount,
-		KillCount:     r.KillCount,
-		LossCount:     r.LossCount,
-		ManifestCount: r.ManifestCount,
-		EVE:           buildCharacterEVE(r.EVEBalance, r.EVEDecimals, r.EVESymbol, r.EVECoinCount),
+		ID:                  r.ID,
+		ObjectID:            r.ObjectID,
+		Name:                r.Name,
+		TribeID:             r.TribeID,
+		SuiAddress:          r.SuiAddress,
+		AssemblyCount:       r.AssemblyCount,
+		OnlineAssemblyCount: r.OnlineAssemblyCount,
+		MaxOutputMw:         r.MaxOutputMw,
+		OnlineMaxOutputMw:   r.OnlineMaxOutputMw,
+		KillCount:           r.KillCount,
+		LossCount:           r.LossCount,
+		ManifestCount:       r.ManifestCount,
+		EVE:                 buildCharacterEVE(r.EVEBalance, r.EVEDecimals, r.EVESymbol, r.EVECoinCount),
 	}
 }
 
@@ -159,11 +165,23 @@ func buildCharactersQuery(tenant string, q pageQuery) (string, []any) {
 	order := characterOrderSQL(sortBy, sortDir)
 	hasCursor := q.after.ID != ""
 	statement := `
-WITH assembly_counts AS (
-    SELECT ac.owner_address AS char_entity_id, count(*)::bigint AS assembly_count
+WITH gen_totals AS (
+    SELECT grid_id,
+           COALESCE(sum(max_output_mw), 0)::bigint AS total_mw,
+           COALESCE(sum(max_output_mw) FILTER (WHERE online), 0)::bigint AS online_mw
+    FROM indexer.power_grid_generators
+    GROUP BY grid_id
+), assembly_counts AS (
+    SELECT ac.owner_address AS char_entity_id,
+           count(*)::bigint AS assembly_count,
+           count(*) FILTER (WHERE pg.on_at_last_settled)::bigint AS online_assembly_count,
+           COALESCE(sum(gt.total_mw), 0)::bigint AS max_output_mw,
+           COALESCE(sum(gt.online_mw), 0)::bigint AS online_max_output_mw
     FROM indexer.entities AS ae
     LEFT JOIN indexer.character_identities AS aci ON aci.entity_id = ae.id
     JOIN indexer.access_caps AS ac ON ac.id = ae.access_cap_id
+    LEFT JOIN indexer.power_grids AS pg ON pg.entity_id = ae.id
+    LEFT JOIN gen_totals AS gt ON gt.grid_id = pg.id
     WHERE ae.tenant = $1 AND aci.entity_id IS NULL
     GROUP BY ac.owner_address
 ), kill_counts AS (
@@ -202,7 +220,9 @@ WITH assembly_counts AS (
     GROUP BY owner_address
 )
 SELECT e.item_id, e.id, NULLIF(btrim(m.name), ''), c.tribe_id, c.owner_address,
-       COALESCE(acnt.assembly_count, 0), COALESCE(kcnt.kill_count, 0), COALESCE(lcnt.loss_count, 0), COALESCE(mncnt.manifest_count, 0),
+       COALESCE(acnt.assembly_count, 0), COALESCE(acnt.online_assembly_count, 0),
+       COALESCE(acnt.max_output_mw, 0), COALESCE(acnt.online_max_output_mw, 0),
+       COALESCE(kcnt.kill_count, 0), COALESCE(lcnt.loss_count, 0), COALESCE(mncnt.manifest_count, 0),
        eb.balance_text, em.decimals, em.symbol, COALESCE(eb.coin_count, 0)
 FROM indexer.character_identities AS c
 JOIN indexer.entities AS e ON e.id = c.entity_id
@@ -224,7 +244,7 @@ func appendCharacterCursorArgs(args []any, sortBy string, after cursor) []any {
 	switch sortBy {
 	case "id":
 		return args
-	case "assemblyCount", "killCount", "lossCount", "manifestCount":
+	case "assemblyCount", "onlineMaxOutputMw", "killCount", "lossCount", "manifestCount":
 		return append(args, defaultIfEmpty(after.Key, "0"))
 	case "eveBalance":
 		return append(args, defaultIfEmpty(after.Key, "0"), after.Null)
@@ -249,6 +269,8 @@ func characterOrderSQL(sortBy, sortDir string) orderClause {
 		return nullLastOrder("(NULLIF(c.owner_address, '') IS NULL)", "lower(COALESCE(NULLIF(c.owner_address, ''), ''))", "text", dir, op)
 	case "assemblyCount":
 		return directOrder("COALESCE(acnt.assembly_count, 0)", "bigint", dir, op)
+	case "onlineMaxOutputMw":
+		return directOrder("COALESCE(acnt.online_max_output_mw, 0)", "bigint", dir, op)
 	case "killCount":
 		return directOrder("COALESCE(kcnt.kill_count, 0)", "bigint", dir, op)
 	case "lossCount":
@@ -317,7 +339,8 @@ WHERE tenant = $1
       SELECT 1 FROM indexer.entities AS vte
       JOIN indexer.character_identities AS vtc ON vtc.entity_id = vte.id
       WHERE vte.tenant = $1 AND vte.item_id = killmails.victim_id AND vtc.tribe_id = $10
-  ))`
+  ))
+  AND ($11::text = '' OR upper(loss_type) = $11)`
 
 type killRow struct {
 	ID               string
@@ -329,6 +352,8 @@ type killRow struct {
 	VictimID         string
 	KillerName       *string
 	VictimName       *string
+	KillerTribeID    *string
+	VictimTribeID    *string
 	AssemblyID       *string
 	AssemblyObjectID *string
 	AssemblyName     *string
@@ -354,6 +379,8 @@ func (r killRow) toKill() kill {
 		VictimID:      r.VictimID,
 		KillerName:    r.KillerName,
 		VictimName:    r.VictimName,
+		KillerTribeID: r.KillerTribeID,
+		VictimTribeID: r.VictimTribeID,
 		Assembly:      asm,
 	}
 }
@@ -374,7 +401,7 @@ func (db *postgresStore) kills(ctx context.Context, tenant string, q pageQuery) 
 
 func buildKillsCountQuery(tenant string, q pageQuery) (string, []any) {
 	statement := `SELECT count(*)::bigint FROM indexer.killmails` + killFilterWhere
-	return statement, []any{tenant, q.filter, q.killerID, q.victimID, q.killer, q.victim, q.from, q.to, q.killerTribeID, q.victimTribeID}
+	return statement, []any{tenant, q.filter, q.killerID, q.victimID, q.killer, q.victim, q.from, q.to, q.killerTribeID, q.victimTribeID, q.lossType}
 }
 
 func buildKillsQuery(tenant string, q pageQuery) (string, []any) {
@@ -388,9 +415,9 @@ func buildKillsQuery(tenant string, q pageQuery) (string, []any) {
 WITH page AS MATERIALIZED (
     SELECT id, kill_id, occurred_at, solar_system_id, loss_type, killer_id, victim_id
     FROM indexer.killmails` + killFilterWhere + `
-      AND (NOT $13::boolean OR (` + col + `, id) ` + op + ` ($14::` + cast + `, $15::varchar))
+      AND (NOT $14::boolean OR (` + col + `, id) ` + op + ` ($15::` + cast + `, $16::varchar))
     ORDER BY ` + col + ` ` + dir + `, id ` + dir + `
-    LIMIT $11 OFFSET $12
+    LIMIT $12 OFFSET $13
 ), page_bounds AS (
     SELECT min(occurred_at) - INTERVAL '5 seconds' AS min_at,
            max(occurred_at) + INTERVAL '30 seconds' AS max_at
@@ -398,7 +425,7 @@ WITH page AS MATERIALIZED (
 ), participants AS (
     SELECT DISTINCT p.item_id FROM page CROSS JOIN LATERAL (VALUES(killer_id), (victim_id)) AS p(item_id)
 ), names AS (
-    SELECT e.item_id, min(NULLIF(btrim(m.name), '')) AS name
+    SELECT e.item_id, min(NULLIF(btrim(m.name), '')) AS name, min(NULLIF(c.tribe_id, '')) AS tribe_id
     FROM participants AS p
     JOIN indexer.entities AS e ON e.tenant = $1 AND e.item_id = p.item_id
     LEFT JOIN indexer.character_identities AS c ON c.entity_id = e.id
@@ -437,7 +464,7 @@ WITH page AS MATERIALIZED (
     ORDER BY m.entity_id, m.occurred_at DESC
 )
 SELECT p.id, p.kill_id, p.occurred_at, p.solar_system_id, p.loss_type, p.killer_id, p.victim_id,
-       k.name, v.name, la.assembly_id, la.assembly_object_id, an.name
+       k.name, v.name, k.tribe_id, v.tribe_id, la.assembly_id, la.assembly_object_id, an.name
 FROM page AS p
 LEFT JOIN names AS k ON k.item_id = p.killer_id
 LEFT JOIN names AS v ON v.item_id = p.victim_id
@@ -445,7 +472,7 @@ LEFT JOIN linked_assemblies AS la ON la.kill_record_id = p.id
 LEFT JOIN assembly_names AS an ON an.entity_id = la.assembly_object_id
 ORDER BY p.` + col + ` ` + dir + `, p.id ` + dir
 	args := []any{
-		tenant, q.filter, q.killerID, q.victimID, q.killer, q.victim, q.from, q.to, q.killerTribeID, q.victimTribeID,
+		tenant, q.filter, q.killerID, q.victimID, q.killer, q.victim, q.from, q.to, q.killerTribeID, q.victimTribeID, q.lossType,
 		q.limit + 1, pageOffset(q), hasCursor, cursorVal, q.after.ID,
 	}
 	return statement, args

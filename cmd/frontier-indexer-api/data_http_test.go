@@ -27,6 +27,8 @@ type fixtureStore struct {
 	manifestDetailFn  func(string, string) (*manifestDetail, error)
 	tribesFn          func(string, pageQuery) ([]tribe, int64, error)
 	tribeDetailFn     func(string, string) (*tribeDetail, error)
+	overviewFn        func(string, overviewWindow) (*chainOverview, error)
+	searchFn          func(string, string) (*chainSearchResult, error)
 	killsFn           func(string, pageQuery) ([]kill, int64, error)
 	systemsFn         func(string, timeWindow) ([]systemCount, error)
 }
@@ -75,6 +77,18 @@ func (s fixtureStore) tribeDetail(_ context.Context, tenant, id string) (*tribeD
 		return nil, errNotFound
 	}
 	return s.tribeDetailFn(tenant, id)
+}
+func (s fixtureStore) overview(_ context.Context, tenant string, w overviewWindow) (*chainOverview, error) {
+	if s.overviewFn == nil {
+		return nil, errors.New("unavailable")
+	}
+	return s.overviewFn(tenant, w)
+}
+func (s fixtureStore) search(_ context.Context, tenant, query string) (*chainSearchResult, error) {
+	if s.searchFn == nil {
+		return nil, errors.New("unavailable")
+	}
+	return s.searchFn(tenant, query)
 }
 func (s fixtureStore) kills(_ context.Context, tenant string, q pageQuery) ([]kill, int64, error) {
 	return s.killsFn(tenant, q)
@@ -367,7 +381,7 @@ func TestBuildKillsQuerySQL(t *testing.T) {
 				limit: 25, filter: "300001", sortBy: sortBy, sortDir: sortDir,
 				after: cursor{ID: "k1", Key: "val", At: occurred.UnixMicro()},
 			})
-			if !strings.Contains(sql, "WITH page AS MATERIALIZED") || !strings.Contains(sql, "linked_assemblies") || len(args) != 15 {
+			if !strings.Contains(sql, "WITH page AS MATERIALIZED") || !strings.Contains(sql, "linked_assemblies") || len(args) != 16 {
 				t.Fatalf("unexpected kills query for %s %s: %d args\n%s", sortBy, sortDir, len(args), sql)
 			}
 		}
@@ -397,7 +411,7 @@ func TestCharacterAndCountHelpers(t *testing.T) {
 	if cs, ca := buildCharactersCountQuery("stillness", pageQuery{}); !strings.Contains(cs, "count(*)") || len(ca) != 3 {
 		t.Fatalf("unexpected characters count query: %d args", len(ca))
 	}
-	if ks, ka := buildKillsCountQuery("stillness", pageQuery{}); !strings.Contains(ks, "count(*)") || len(ka) != 10 {
+	if ks, ka := buildKillsCountQuery("stillness", pageQuery{}); !strings.Contains(ks, "count(*)") || len(ka) != 11 {
 		t.Fatalf("unexpected kills count query: %d args", len(ka))
 	}
 }

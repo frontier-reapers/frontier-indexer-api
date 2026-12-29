@@ -18,6 +18,8 @@ type assembly struct {
 	OwnerTribeName *string    `json:"ownerTribeName"`
 	OwnerAddress   *string    `json:"ownerAddress"`
 	Online         *bool      `json:"online"`
+	PolicyOpen     *bool      `json:"policyOpen"`
+	PolicyStatus   *string    `json:"policyStatus"`
 	LastSettledAt  *time.Time `json:"lastSettledAt"`
 	SectionCount   int64      `json:"sectionCount"`
 	ModuleCount    int64      `json:"moduleCount"`

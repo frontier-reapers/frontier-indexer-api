@@ -96,7 +96,10 @@ func fillCharacterDetailSections(ctx context.Context, tx pgx.Tx, tenant string, 
 	if err = fillCharacterManifests(ctx, tx, tenant, d); err != nil {
 		return err
 	}
-	return fillCharacterActivity(ctx, tx, tenant, d)
+	if err = fillCharacterActivity(ctx, tx, tenant, d); err != nil {
+		return err
+	}
+	return fillCharacterInsights(ctx, tx, tenant, d)
 }
 
 func queryCharacterCreatedAt(ctx context.Context, tx pgx.Tx, tenant, entityID string) *time.Time {
