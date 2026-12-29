@@ -84,6 +84,7 @@ type characterRow struct {
 	SuiAddress    string
 	AssemblyCount int64
 	KillCount     int64
+	LossCount     int64
 	EVEBalance    *string
 	EVEDecimals   *int16
 	EVESymbol     *string
@@ -129,6 +130,7 @@ func (r characterRow) toCharacter() character {
 		SuiAddress:    r.SuiAddress,
 		AssemblyCount: r.AssemblyCount,
 		KillCount:     r.KillCount,
+		LossCount:     r.LossCount,
 		EVE:           buildCharacterEVE(r.EVEBalance, r.EVEDecimals, r.EVESymbol, r.EVECoinCount),
 	}
 }
@@ -180,6 +182,11 @@ WITH assembly_counts AS (
     FROM indexer.killmails
     WHERE tenant = $1
     GROUP BY killer_id
+), loss_counts AS (
+    SELECT victim_id, count(DISTINCT kill_id)::bigint AS loss_count
+    FROM indexer.killmails
+    WHERE tenant = $1
+    GROUP BY victim_id
 ), eve_meta AS (
     SELECT decimals, symbol
     FROM indexer.eve_currency
@@ -191,13 +198,14 @@ WITH assembly_counts AS (
     GROUP BY owner_address
 )
 SELECT e.item_id, e.id, NULLIF(btrim(m.name), ''), c.tribe_id, c.owner_address,
-       COALESCE(acnt.assembly_count, 0), COALESCE(kcnt.kill_count, 0),
+       COALESCE(acnt.assembly_count, 0), COALESCE(kcnt.kill_count, 0), COALESCE(lcnt.loss_count, 0),
        eb.balance_text, em.decimals, em.symbol, COALESCE(eb.coin_count, 0)
 FROM indexer.character_identities AS c
 JOIN indexer.entities AS e ON e.id = c.entity_id
 LEFT JOIN indexer.entity_metadata AS m ON m.entity_id = e.id
 LEFT JOIN assembly_counts AS acnt ON acnt.char_entity_id = e.id
 LEFT JOIN kill_counts AS kcnt ON kcnt.killer_id = e.item_id
+LEFT JOIN loss_counts AS lcnt ON lcnt.victim_id = e.item_id
 LEFT JOIN eve_balances AS eb ON eb.owner_address = c.owner_address
 LEFT JOIN eve_meta AS em ON true` + characterFilterWhere + `
   AND (NOT $6::boolean OR ` + order.after + `)
@@ -211,7 +219,7 @@ func appendCharacterCursorArgs(args []any, sortBy string, after cursor) []any {
 	switch sortBy {
 	case "id":
 		return args
-	case "assemblyCount", "killCount":
+	case "assemblyCount", "killCount", "lossCount":
 		return append(args, defaultIfEmpty(after.Key, "0"))
 	case "eveBalance":
 		return append(args, defaultIfEmpty(after.Key, "0"), after.Null)
@@ -238,6 +246,8 @@ func characterOrderSQL(sortBy, sortDir string) orderClause {
 		return directOrder("COALESCE(acnt.assembly_count, 0)", "bigint", dir, op)
 	case "killCount":
 		return directOrder("COALESCE(kcnt.kill_count, 0)", "bigint", dir, op)
+	case "lossCount":
+		return directOrder("COALESCE(lcnt.loss_count, 0)", "bigint", dir, op)
 	case "eveBalance":
 		return nullLastOrder("(eb.balance_num IS NULL)", "COALESCE(eb.balance_num, 0)", "numeric", dir, op)
 	default:
@@ -292,14 +302,57 @@ WHERE tenant = $1
   AND ($7::timestamptz IS NULL OR occurred_at >= $7)
   AND ($8::timestamptz IS NULL OR occurred_at <= $8)`
 
+type killRow struct {
+	ID               string
+	KillID           string
+	OccurredAt       time.Time
+	SolarSystemID    string
+	LossType         string
+	KillerID         string
+	VictimID         string
+	KillerName       *string
+	VictimName       *string
+	AssemblyID       *string
+	AssemblyObjectID *string
+	AssemblyName     *string
+}
+
+func (r killRow) toKill() kill {
+	var asm *killAssembly
+	if r.AssemblyID != nil && r.AssemblyObjectID != nil {
+		asm = &killAssembly{
+			ID:       *r.AssemblyID,
+			ObjectID: *r.AssemblyObjectID,
+			Name:     r.AssemblyName,
+			Match:    "inferred",
+		}
+	}
+	return kill{
+		ID:            r.ID,
+		KillID:        r.KillID,
+		OccurredAt:    r.OccurredAt.UTC(),
+		SolarSystemID: r.SolarSystemID,
+		LossType:      r.LossType,
+		KillerID:      r.KillerID,
+		VictimID:      r.VictimID,
+		KillerName:    r.KillerName,
+		VictimName:    r.VictimName,
+		Assembly:      asm,
+	}
+}
+
 func (db *postgresStore) kills(ctx context.Context, tenant string, q pageQuery) ([]kill, int64, error) {
 	countSQL, countArgs := buildKillsCountQuery(tenant, q)
 	listSQL, listArgs := buildKillsQuery(tenant, q)
-	items, total, err := queryPage[kill](ctx, db, countSQL, countArgs, listSQL, listArgs)
-	for i := range items {
-		items[i].OccurredAt = items[i].OccurredAt.UTC()
+	rows, total, err := queryPage[killRow](ctx, db, countSQL, countArgs, listSQL, listArgs)
+	if err != nil {
+		return nil, 0, err
 	}
-	return items, total, err
+	items := make([]kill, len(rows))
+	for i, row := range rows {
+		items[i] = row.toKill()
+	}
+	return items, total, nil
 }
 
 func buildKillsCountQuery(tenant string, q pageQuery) (string, []any) {
@@ -321,6 +374,10 @@ WITH page AS MATERIALIZED (
       AND (NOT $11::boolean OR (` + col + `, id) ` + op + ` ($12::` + cast + `, $13::varchar))
     ORDER BY ` + col + ` ` + dir + `, id ` + dir + `
     LIMIT $9 OFFSET $10
+), page_bounds AS (
+    SELECT min(occurred_at) - INTERVAL '5 seconds' AS min_at,
+           max(occurred_at) + INTERVAL '30 seconds' AS max_at
+    FROM page
 ), participants AS (
     SELECT DISTINCT p.item_id FROM page CROSS JOIN LATERAL (VALUES(killer_id), (victim_id)) AS p(item_id)
 ), names AS (
@@ -331,11 +388,44 @@ WITH page AS MATERIALIZED (
     LEFT JOIN indexer.entity_metadata AS m ON m.entity_id = c.entity_id
     GROUP BY e.item_id
     HAVING count(*) = 1
+), victim_entities AS (
+    SELECT DISTINCT p.victim_id, COALESCE(e.id, dc.entity_id) AS entity_id
+    FROM page AS p
+    LEFT JOIN indexer.entities AS e ON e.tenant = $1 AND e.item_id = p.victim_id
+    LEFT JOIN indexer.events_entity_deleted AS dc ON dc.tenant = $1 AND dc.item_id = p.victim_id
+), linked_assemblies AS (
+    SELECT DISTINCT ON (p.id)
+        p.id AS kill_record_id,
+        d.item_id AS assembly_id,
+        d.entity_id AS assembly_object_id
+    FROM page AS p
+    CROSS JOIN page_bounds AS pb
+    JOIN victim_entities AS ve ON ve.victim_id = p.victim_id
+    JOIN indexer.access_caps AS ac ON ac.owner_address = ve.entity_id
+    JOIN indexer.events_entity_deleted AS d
+      ON d.entity_id = ac.entity_id
+     AND d.tenant = $1
+     AND d.occurred_at >= pb.min_at
+     AND d.occurred_at <= pb.max_at
+     AND d.occurred_at BETWEEN p.occurred_at - INTERVAL '5 seconds' AND p.occurred_at + INTERVAL '30 seconds'
+    ORDER BY p.id, abs(EXTRACT(EPOCH FROM (d.occurred_at - p.occurred_at))), d.entity_id
+), assembly_names AS (
+    SELECT DISTINCT ON (m.entity_id)
+        m.entity_id,
+        NULLIF(btrim(m.name), '') AS name
+    FROM indexer.events_metadata_changed AS m
+    CROSS JOIN page_bounds AS pb
+    WHERE m.entity_id IN (SELECT assembly_object_id FROM linked_assemblies)
+      AND m.occurred_at <= pb.max_at
+    ORDER BY m.entity_id, m.occurred_at DESC
 )
-SELECT p.id, p.kill_id, p.occurred_at, p.solar_system_id, p.loss_type, p.killer_id, p.victim_id, k.name, v.name
+SELECT p.id, p.kill_id, p.occurred_at, p.solar_system_id, p.loss_type, p.killer_id, p.victim_id,
+       k.name, v.name, la.assembly_id, la.assembly_object_id, an.name
 FROM page AS p
 LEFT JOIN names AS k ON k.item_id = p.killer_id
 LEFT JOIN names AS v ON v.item_id = p.victim_id
+LEFT JOIN linked_assemblies AS la ON la.kill_record_id = p.id
+LEFT JOIN assembly_names AS an ON an.entity_id = la.assembly_object_id
 ORDER BY p.` + col + ` ` + dir + `, p.id ` + dir
 	args := []any{
 		tenant, q.filter, q.killerID, q.victimID, q.killer, q.victim, q.from, q.to,

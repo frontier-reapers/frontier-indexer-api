@@ -12,11 +12,12 @@ import (
 )
 
 const (
-	charactersPath = "/indexer/v1/{tenant}/characters"
-	assembliesPath = "/indexer/v1/{tenant}/assemblies"
-	tribesPath     = "/indexer/v1/{tenant}/tribes"
-	killsPath      = "/indexer/v1/{tenant}/kills"
-	bySystemPath   = "/indexer/v1/{tenant}/kills/by-solarsystem"
+	charactersPath     = "/indexer/v1/{tenant}/characters"
+	assembliesPath     = "/indexer/v1/{tenant}/assemblies"
+	assemblyDetailPath = "/indexer/v1/{tenant}/assemblies/{id}"
+	tribesPath         = "/indexer/v1/{tenant}/tribes"
+	killsPath          = "/indexer/v1/{tenant}/kills"
+	bySystemPath       = "/indexer/v1/{tenant}/kills/by-solarsystem"
 )
 
 type characterEVE struct {
@@ -35,19 +36,28 @@ type character struct {
 	SuiAddress    string        `json:"suiAddress"`
 	AssemblyCount int64         `json:"assemblyCount"`
 	KillCount     int64         `json:"killCount"`
+	LossCount     int64         `json:"lossCount"`
 	EVE           *characterEVE `json:"eve"`
 }
 
+type killAssembly struct {
+	ID       string  `json:"id"`
+	ObjectID string  `json:"objectId"`
+	Name     *string `json:"name"`
+	Match    string  `json:"match"`
+}
+
 type kill struct {
-	ID            string    `json:"id"`
-	KillID        string    `json:"killId"`
-	OccurredAt    time.Time `json:"occurredAt"`
-	SolarSystemID string    `json:"solarSystemId"`
-	LossType      string    `json:"lossType"`
-	KillerID      string    `json:"killerId"`
-	VictimID      string    `json:"victimId"`
-	KillerName    *string   `json:"killerName"`
-	VictimName    *string   `json:"victimName"`
+	ID            string        `json:"id"`
+	KillID        string        `json:"killId"`
+	OccurredAt    time.Time     `json:"occurredAt"`
+	SolarSystemID string        `json:"solarSystemId"`
+	LossType      string        `json:"lossType"`
+	KillerID      string        `json:"killerId"`
+	VictimID      string        `json:"victimId"`
+	KillerName    *string       `json:"killerName"`
+	VictimName    *string       `json:"victimName"`
+	Assembly      *killAssembly `json:"assembly"`
 }
 
 type systemCount struct {
@@ -58,6 +68,7 @@ type systemCount struct {
 type indexerStore interface {
 	characters(context.Context, string, pageQuery) ([]character, int64, error)
 	assemblies(context.Context, string, pageQuery) ([]assembly, int64, error)
+	assemblyDetail(context.Context, string, string) (*assemblyDetail, error)
 	tribeIDs(context.Context, string) ([]string, error)
 	kills(context.Context, string, pageQuery) ([]kill, int64, error)
 	killsBySystem(context.Context, string, timeWindow) ([]systemCount, error)
@@ -67,13 +78,15 @@ type dataAPI struct {
 	store   indexerStore
 	cache   *killCache
 	tribes  *tribeResolver
+	types   *typeResolver
 	tenants map[string]struct{}
 }
 
-func registerDataRoutes(mux *http.ServeMux, tenants map[string]struct{}, store indexerStore, cache *killCache, tribes *tribeResolver) {
-	a := dataAPI{store: store, cache: cache, tribes: tribes, tenants: tenants}
+func registerDataRoutes(mux *http.ServeMux, tenants map[string]struct{}, store indexerStore, cache *killCache, tribes *tribeResolver, types *typeResolver) {
+	a := dataAPI{store: store, cache: cache, tribes: tribes, types: types, tenants: tenants}
 	mux.HandleFunc(charactersPath, a.endpoint(a.characters))
 	mux.HandleFunc(assembliesPath, a.endpoint(a.assemblies))
+	mux.HandleFunc(assemblyDetailPath, a.endpoint(a.assemblyDetail))
 	mux.HandleFunc(tribesPath, a.endpoint(a.listTribes))
 	mux.HandleFunc(killsPath, a.endpoint(a.kills))
 	mux.HandleFunc(bySystemPath, a.endpoint(a.killsBySystem))
@@ -180,6 +193,8 @@ func setCharacterNumericAnchor(out *cursor, c character, sortBy string) {
 		out.Key = strconv.FormatInt(c.AssemblyCount, 10)
 	case "killCount":
 		out.Key = strconv.FormatInt(c.KillCount, 10)
+	case "lossCount":
+		out.Key = strconv.FormatInt(c.LossCount, 10)
 	case "eveBalance":
 		out.Null = c.EVE == nil
 		if !out.Null {

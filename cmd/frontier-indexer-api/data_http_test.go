@@ -19,11 +19,12 @@ func testDataConfig(provider string) config {
 }
 
 type fixtureStore struct {
-	charactersFn func(string, pageQuery) ([]character, int64, error)
-	assembliesFn func(string, pageQuery) ([]assembly, int64, error)
-	tribeIDsFn   func(string) ([]string, error)
-	killsFn      func(string, pageQuery) ([]kill, int64, error)
-	systemsFn    func(string, timeWindow) ([]systemCount, error)
+	charactersFn     func(string, pageQuery) ([]character, int64, error)
+	assembliesFn     func(string, pageQuery) ([]assembly, int64, error)
+	assemblyDetailFn func(string, string) (*assemblyDetail, error)
+	tribeIDsFn       func(string) ([]string, error)
+	killsFn          func(string, pageQuery) ([]kill, int64, error)
+	systemsFn        func(string, timeWindow) ([]systemCount, error)
 }
 
 func (s fixtureStore) characters(_ context.Context, tenant string, q pageQuery) ([]character, int64, error) {
@@ -34,6 +35,12 @@ func (s fixtureStore) assemblies(_ context.Context, tenant string, q pageQuery) 
 		return nil, 0, nil
 	}
 	return s.assembliesFn(tenant, q)
+}
+func (s fixtureStore) assemblyDetail(_ context.Context, tenant, id string) (*assemblyDetail, error) {
+	if s.assemblyDetailFn == nil {
+		return nil, errNotFound
+	}
+	return s.assemblyDetailFn(tenant, id)
 }
 func (s fixtureStore) tribeIDs(_ context.Context, tenant string) ([]string, error) {
 	if s.tribeIDsFn == nil {
@@ -126,7 +133,7 @@ func TestCharacterCursorRequiresSameFilter(t *testing.T) {
 
 func TestCharacterSortAndAnchors(t *testing.T) {
 	items := []character{
-		{ID: "11", ObjectID: "obj-1", SuiAddress: "0xABC", AssemblyCount: 4, KillCount: 9, EVE: &characterEVE{Balance: "2500", Decimals: 2, Symbol: "EVE", CoinCount: 1}},
+		{ID: "11", ObjectID: "obj-1", SuiAddress: "0xABC", AssemblyCount: 4, KillCount: 9, LossCount: 2, EVE: &characterEVE{Balance: "2500", Decimals: 2, Symbol: "EVE", CoinCount: 1}},
 		{ID: "12", ObjectID: "obj-2", SuiAddress: "0xDEF"},
 	}
 	store := fixtureStore{charactersFn: func(_ string, q pageQuery) ([]character, int64, error) {
@@ -140,6 +147,7 @@ func TestCharacterSortAndAnchors(t *testing.T) {
 		{"suiAddress", "0xabc"},
 		{"assemblyCount", "4"},
 		{"killCount", "9"},
+		{"lossCount", "2"},
 		{"eveBalance", "2500"},
 	} {
 		path := tenantRoute + "/characters?limit=1&sort=" + tc.sort + "&dir=desc"
@@ -330,15 +338,34 @@ func TestBuildKillsQuerySQL(t *testing.T) {
 				limit: 25, filter: "300001", sortBy: sortBy, sortDir: sortDir,
 				after: cursor{ID: "k1", Key: "val", At: occurred.UnixMicro()},
 			})
-			if !strings.Contains(sql, "WITH page AS MATERIALIZED") || len(args) != 13 {
+			if !strings.Contains(sql, "WITH page AS MATERIALIZED") || !strings.Contains(sql, "linked_assemblies") || len(args) != 13 {
 				t.Fatalf("unexpected kills query for %s %s: %d args\n%s", sortBy, sortDir, len(args), sql)
 			}
 		}
 	}
+	asmID, asmObj, asmName := "9001", "0xabc", "North Gate"
+	k := (killRow{ID: "k1", KillID: "1", AssemblyID: &asmID, AssemblyObjectID: &asmObj, AssemblyName: &asmName}).toKill()
+	if k.Assembly == nil || k.Assembly.ID != "9001" || k.Assembly.Match != "inferred" {
+		t.Fatalf("unexpected kill assembly conversion: %+v", k.Assembly)
+	}
+}
+
+func TestCharacterAndCountHelpers(t *testing.T) {
+	bal, sym, dec := "1000", "EVE", int16(2)
+	c := (characterRow{ID: "11", ObjectID: "o1", KillCount: 3, LossCount: 1, EVEBalance: &bal, EVEDecimals: &dec, EVESymbol: &sym, EVECoinCount: 1}).toCharacter()
+	if c.LossCount != 1 || c.EVE == nil || c.EVE.Symbol != "EVE" || buildCharacterEVE(nil, nil, nil, 0) != nil {
+		t.Fatalf("unexpected character row conversion: %+v", c)
+	}
+	if cs, ca := buildCharactersCountQuery("stillness", pageQuery{}); !strings.Contains(cs, "count(*)") || len(ca) != 3 {
+		t.Fatalf("unexpected characters count query: %d args", len(ca))
+	}
+	if ks, ka := buildKillsCountQuery("stillness", pageQuery{}); !strings.Contains(ks, "count(*)") || len(ka) != 8 {
+		t.Fatalf("unexpected kills count query: %d args", len(ka))
+	}
 }
 
 func TestBuildCharactersQuerySQL(t *testing.T) {
-	for _, sortBy := range []string{"id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "eveBalance"} {
+	for _, sortBy := range []string{"id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "lossCount", "eveBalance"} {
 		for _, sortDir := range []string{"asc", "desc"} {
 			sql, args := buildCharactersQuery("stillness", pageQuery{
 				limit: 25, page: 2, sortBy: sortBy, sortDir: sortDir,
@@ -347,10 +374,10 @@ func TestBuildCharactersQuerySQL(t *testing.T) {
 			wantArgs := 10
 			if sortBy == "id" {
 				wantArgs = 8
-			} else if sortBy == "assemblyCount" || sortBy == "killCount" {
+			} else if sortBy == "assemblyCount" || sortBy == "killCount" || sortBy == "lossCount" {
 				wantArgs = 9
 			}
-			if !strings.Contains(sql, "assembly_counts") || len(args) != wantArgs {
+			if !strings.Contains(sql, "loss_counts") || len(args) != wantArgs {
 				t.Fatalf("unexpected characters query for %s %s: got %d want %d", sortBy, sortDir, len(args), wantArgs)
 			}
 		}

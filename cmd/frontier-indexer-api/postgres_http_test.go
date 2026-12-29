@@ -45,6 +45,14 @@ func assertHTTPAssemblies(t *testing.T, h http.Handler) {
 	}
 	assertName(t, res.Items[0].Name, "Not a character")
 	assertName(t, res.Items[0].OwnerID, "10")
+	active := readResult[assemblyDetail](t, callRoute(h, "GET", tenantRoute+"/assemblies/12", ""))
+	if active.Status != "active" || active.Summary.ModuleCount != 1 || active.Summary.TotalMaxOutputMw != 50 {
+		t.Fatalf("unexpected active assembly HTTP detail: %+v", active)
+	}
+	destroyed := readResult[assemblyDetail](t, callRoute(h, "GET", tenantRoute+"/assemblies/99", ""))
+	if destroyed.Status != "destroyed" || destroyed.Killmail == nil || destroyed.Killmail.ID != "end" {
+		t.Fatalf("unexpected destroyed assembly HTTP detail: %+v", destroyed)
+	}
 }
 
 func assertHTTPKills(t *testing.T, h http.Handler) {

@@ -19,6 +19,12 @@ type assembly struct {
 	OwnerAddress   *string    `json:"ownerAddress"`
 	Online         *bool      `json:"online"`
 	LastSettledAt  *time.Time `json:"lastSettledAt"`
+	SectionCount   int64      `json:"sectionCount"`
+	ModuleCount    int64      `json:"moduleCount"`
+	GeneratorCount int64      `json:"generatorCount"`
+	FuelBayCount   int64      `json:"fuelBayCount"`
+	InventoryCount int64      `json:"inventoryCount"`
+	MaxOutputMw    int64      `json:"maxOutputMw"`
 }
 
 func (a dataAPI) assemblies(w http.ResponseWriter, r *http.Request, tenant string) {

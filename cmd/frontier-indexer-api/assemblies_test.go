@@ -138,9 +138,13 @@ func TestEnrichAssemblies(t *testing.T) {
 		t.Fatalf("expected nil OwnerTribeName, got %+v", items[1].OwnerTribeName)
 	}
 	enrichAssemblies(t.Context(), nil, nil, nil)
-	row := assemblyRow{ID: "1", ObjectID: "obj", LastSettledMs: int64Ptr(1700000000000)}
-	if got := row.toAssembly(); got.LastSettledAt == nil || got.LastSettledAt.UnixMilli() != 1700000000000 {
-		t.Fatalf("unexpected LastSettledAt conversion: %+v", got.LastSettledAt)
+	row := assemblyRow{
+		ID: "1", ObjectID: "obj", LastSettledMs: int64Ptr(1700000000000),
+		SectionCount: 2, ModuleCount: 10, GeneratorCount: 1, FuelBayCount: 2, InventoryCount: 1, MaxOutputMw: 45,
+	}
+	got := row.toAssembly()
+	if got.LastSettledAt == nil || got.LastSettledAt.UnixMilli() != 1700000000000 || got.ModuleCount != 10 || got.MaxOutputMw != 45 {
+		t.Fatalf("unexpected assembly conversion: %+v", got)
 	}
 }
 

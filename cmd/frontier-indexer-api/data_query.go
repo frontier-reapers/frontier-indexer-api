@@ -319,7 +319,7 @@ func validDirection(value string) bool {
 
 func validSortField(value string) bool {
 	switch value {
-	case "id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "eveBalance":
+	case "id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "lossCount", "eveBalance":
 		return true
 	default:
 		return false

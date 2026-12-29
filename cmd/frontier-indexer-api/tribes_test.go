@@ -7,19 +7,23 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
 type memoryL2Backend struct {
+	mu   sync.Mutex
 	data map[string][]byte
 	hits atomic.Int32
 	sets atomic.Int32
 }
 
 func (m *memoryL2Backend) read(_ context.Context, key string) ([]byte, error) {
+	m.mu.Lock()
 	raw, ok := m.data[key]
+	m.mu.Unlock()
 	if !ok {
 		return nil, errors.New("miss")
 	}
@@ -28,7 +32,9 @@ func (m *memoryL2Backend) read(_ context.Context, key string) ([]byte, error) {
 }
 
 func (m *memoryL2Backend) write(_ context.Context, key string, value []byte, _ time.Duration) error {
+	m.mu.Lock()
 	m.data[key] = append([]byte(nil), value...)
+	m.mu.Unlock()
 	m.sets.Add(1)
 	return nil
 }
@@ -156,7 +162,7 @@ func newTribeRouteFixture(t *testing.T, captured *pageQuery) http.Handler {
 		},
 	}
 	mux := http.NewServeMux()
-	registerDataRoutes(mux, map[string]struct{}{"fixture": {}}, store, nil, newTribeResolver(srv.URL, nil, srv.Client()))
+	registerDataRoutes(mux, map[string]struct{}{"fixture": {}}, store, nil, newTribeResolver(srv.URL, nil, srv.Client()), nil)
 	return mux
 }
 

@@ -16,15 +16,19 @@ type tokenVerifier interface {
 func routes(v tokenVerifier, c config, store indexerStore, cache *killCache) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/indexer/v1/status", status)
-	var tribes *tribeResolver
+	var (
+		tribes *tribeResolver
+		types  *typeResolver
+	)
 	if c.worldAPIURL != "" {
 		var backend killCacheBackend
 		if cache != nil {
 			backend = cache.backend
 		}
 		tribes = newTribeResolver(c.worldAPIURL, backend, nil)
+		types = newTypeResolver(c.worldAPIURL, backend, nil)
 	}
-	registerDataRoutes(mux, c.tenants, store, cache, tribes)
+	registerDataRoutes(mux, c.tenants, store, cache, tribes, types)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 	})

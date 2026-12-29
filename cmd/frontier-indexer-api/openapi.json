@@ -25,7 +25,7 @@
       "get": {
         "operationId": "listCharacters",
         "summary": "List indexed characters",
-        "description": "Sorted by native character key (id, name, tribeId, suiAddress, assemblyCount, killCount, eveBalance) with stable tie-breaker (nulls last for nullable columns). Names reflect current indexed metadata and may be null; tribe names are enriched from the World API. Authenticated indexer:read callers receive Sui addresses, assembly/kill counts, and aggregated EVE coin balances when available.",
+        "description": "Sorted by native character key (id, name, tribeId, suiAddress, assemblyCount, killCount, lossCount, eveBalance) with stable tie-breaker (nulls last for nullable columns). Names reflect current indexed metadata and may be null; tribe names are enriched from the World API. Authenticated indexer:read callers receive Sui addresses, assembly/kill/loss counts, and aggregated EVE coin balances when available.",
         "parameters": [
           {"$ref": "#/components/parameters/Tenant"},
           {"$ref": "#/components/parameters/Limit"},
@@ -33,7 +33,7 @@
           {"$ref": "#/components/parameters/Cursor"},
           {"name": "q", "in": "query", "description": "Case-insensitive literal name or Sui address match, or exact character ID. At most 80 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 80}},
           {"name": "tribeId", "in": "query", "description": "Exact numeric tribe ID.", "schema": {"type": "string", "pattern": "^[0-9]{1,20}$"}},
-          {"name": "sort", "in": "query", "description": "Sort field. Defaults to id.", "schema": {"type": "string", "enum": ["id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "eveBalance"], "default": "id"}},
+          {"name": "sort", "in": "query", "description": "Sort field. Defaults to id.", "schema": {"type": "string", "enum": ["id", "name", "tribeId", "suiAddress", "assemblyCount", "killCount", "lossCount", "eveBalance"], "default": "id"}},
           {"name": "dir", "in": "query", "description": "Sort direction. Defaults to asc.", "schema": {"type": "string", "enum": ["asc", "desc"], "default": "asc"}}
         ],
         "responses": {
@@ -50,7 +50,7 @@
       "get": {
         "operationId": "listAssemblies",
         "summary": "List indexed assemblies",
-        "description": "Lists non-character entities in the tenant with owner character details (linked through access_caps), cached World API owner tribe name, and power-grid settlement state. Supports native-key filtering, sorting, and cursor or numbered pagination.",
+        "description": "Lists non-character entities in the tenant with owner character details (linked through access_caps), cached World API owner tribe name, power-grid settlement state, and per-page composition summary counts (sections, modules, generators, fuel bays, inventories, max output MW). Supports native-key filtering, sorting, and cursor or numbered pagination.",
         "parameters": [
           {"$ref": "#/components/parameters/Tenant"},
           {"$ref": "#/components/parameters/Limit"},
@@ -70,6 +70,25 @@
           "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "404": {"$ref": "#/components/responses/UnknownTenant"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/indexer/v1/{tenant}/assemblies/{id}": {
+      "get": {
+        "operationId": "getAssemblyDetail",
+        "summary": "Get assembly composition detail",
+        "description": "Returns full composition details for an active assembly (sections, modules, generators, fuel bays, stashed fuels, inventories, balances, dockings) or event-reconstructed details for a destroyed assembly (including its inferred killmail link when present). Enriches owner tribe and item/module type names from the World API.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"name": "id", "in": "path", "required": true, "description": "Tenant-scoped numeric assembly item ID or Sui object ID (0x-prefixed hex).", "schema": {"type": "string", "pattern": "^([0-9]{1,20}|0x[0-9a-fA-F]{1,64})$"}}
+        ],
+        "responses": {
+          "200": {"description": "Assembly composition detail", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AssemblyDetail"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
           "503": {"$ref": "#/components/responses/Unavailable"}
         }
       }
@@ -94,7 +113,7 @@
       "get": {
         "operationId": "listKills",
         "summary": "List indexed killmails",
-        "description": "Sorted by native killmail key with Sui object ID tie-breaker. Defaults to newest first (occurredAt desc). Supports cursor or numbered pagination and native-key filtering. Participant names reflect current character metadata and may be null, including for non-character entities.",
+        "description": "Sorted by native killmail key with Sui object ID tie-breaker. Defaults to newest first (occurredAt desc). Supports cursor or numbered pagination and native-key filtering. Participant names reflect current character metadata and may be null, including for non-character entities. When a victim-owned assembly deletion occurs within -5s to +30s of the killmail, assembly holds an inferred reference to that deleted assembly.",
         "parameters": [
           {"$ref": "#/components/parameters/Tenant"},
           {"$ref": "#/components/parameters/Limit"},
@@ -155,6 +174,7 @@
       "Unauthorized": {"description": "Missing or invalid Bearer access token", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
       "Forbidden": {"description": "Access token lacks indexer:read", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
       "UnknownTenant": {"description": "Tenant not enabled", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "NotFound": {"description": "Tenant not enabled or assembly not found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
       "Unavailable": {"description": "Indexer database or token verification unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
     },
     "schemas": {
@@ -171,7 +191,7 @@
       },
       "Character": {
         "type": "object",
-        "required": ["id", "name", "tribeId", "tribeName", "suiAddress", "assemblyCount", "killCount", "eve"],
+        "required": ["id", "name", "tribeId", "tribeName", "suiAddress", "assemblyCount", "killCount", "lossCount", "eve"],
         "properties": {
           "id": {"type": "string", "description": "Tenant-scoped character item ID."},
           "name": {"type": ["string", "null"]},
@@ -180,12 +200,13 @@
           "suiAddress": {"type": "string", "description": "Sui wallet owner address from character_identities."},
           "assemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
           "killCount": {"type": "integer", "format": "int64", "minimum": 0, "description": "Distinct killmail IDs where killer_id matches this character."},
+          "lossCount": {"type": "integer", "format": "int64", "minimum": 0, "description": "Distinct killmail IDs where victim_id matches this character."},
           "eve": {"oneOf": [{"$ref": "#/components/schemas/CharacterEVE"}, {"type": "null"}]}
         }
       },
       "Assembly": {
         "type": "object",
-        "required": ["id", "objectId", "name", "ownerId", "ownerName", "ownerTribeId", "ownerTribeName", "ownerAddress", "online", "lastSettledAt"],
+        "required": ["id", "objectId", "name", "ownerId", "ownerName", "ownerTribeId", "ownerTribeName", "ownerAddress", "online", "lastSettledAt", "sectionCount", "moduleCount", "generatorCount", "fuelBayCount", "inventoryCount", "maxOutputMw"],
         "properties": {
           "id": {"type": "string", "description": "Tenant-scoped assembly item ID."},
           "objectId": {"type": "string", "description": "Sui entity object ID."},
@@ -196,7 +217,76 @@
           "ownerTribeName": {"type": ["string", "null"], "description": "Cached display name from the World API, or null when unavailable."},
           "ownerAddress": {"type": ["string", "null"], "description": "Access cap owner address (character entity ID when owned by a character)."},
           "online": {"type": ["boolean", "null"], "description": "Power-grid on_at_last_settled state."},
-          "lastSettledAt": {"type": ["string", "null"], "format": "date-time", "description": "UTC timestamp converted from power_grids.last_settled_ms."}
+          "lastSettledAt": {"type": ["string", "null"], "format": "date-time", "description": "UTC timestamp converted from power_grids.last_settled_ms."},
+          "sectionCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "moduleCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "generatorCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "fuelBayCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "inventoryCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "maxOutputMw": {"type": "integer", "format": "int64", "minimum": 0, "description": "Raw 9-decimal fixed-point generator output sum (10^9 = 1 MW)."}
+        }
+      },
+      "AssemblyDetail": {
+        "type": "object",
+        "required": ["id", "objectId", "status", "name", "description", "url", "ownerId", "ownerName", "ownerTribeId", "ownerTribeName", "ownerAddress", "online", "lastSettledAt", "createdAt", "destroyedAt", "summary", "sections", "modules", "generators", "fuelBays", "inventories", "dockings", "killmail"],
+        "properties": {
+          "id": {"type": "string"},
+          "objectId": {"type": "string"},
+          "status": {"type": "string", "enum": ["active", "destroyed"]},
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "url": {"type": ["string", "null"]},
+          "ownerId": {"type": ["string", "null"]},
+          "ownerName": {"type": ["string", "null"]},
+          "ownerTribeId": {"type": ["string", "null"]},
+          "ownerTribeName": {"type": ["string", "null"]},
+          "ownerAddress": {"type": ["string", "null"]},
+          "online": {"type": ["boolean", "null"]},
+          "lastSettledAt": {"type": ["string", "null"], "format": "date-time"},
+          "createdAt": {"type": ["string", "null"], "format": "date-time"},
+          "destroyedAt": {"type": ["string", "null"], "format": "date-time"},
+          "summary": {
+            "type": "object",
+            "required": ["sectionCount", "moduleCount", "generatorCount", "fuelBayCount", "inventoryCount", "totalMaxOutputMw", "onlineMaxOutputMw", "totalPowerReq", "totalActiveDraw"],
+            "properties": {
+              "sectionCount": {"type": "integer", "format": "int64", "minimum": 0},
+              "moduleCount": {"type": "integer", "format": "int64", "minimum": 0},
+              "generatorCount": {"type": "integer", "format": "int64", "minimum": 0},
+              "fuelBayCount": {"type": "integer", "format": "int64", "minimum": 0},
+              "inventoryCount": {"type": "integer", "format": "int64", "minimum": 0},
+              "totalMaxOutputMw": {"type": "integer", "format": "int64", "minimum": 0, "description": "Raw 9-decimal fixed-point value (10^9 = 1 MW)."},
+              "onlineMaxOutputMw": {"type": "integer", "format": "int64", "minimum": 0, "description": "Raw 9-decimal fixed-point value (10^9 = 1 MW)."},
+              "totalPowerReq": {"type": "integer", "format": "int64", "minimum": 0, "description": "Raw 9-decimal fixed-point value (10^9 = 1 MW)."},
+              "totalActiveDraw": {"type": "integer", "format": "int64", "minimum": 0, "description": "Raw 9-decimal fixed-point value (10^9 = 1 MW)."}
+            }
+          },
+          "sections": {"type": "array", "items": {"type": "object", "required": ["sectionId", "moduleCount"], "properties": {"sectionId": {"type": "string"}, "moduleCount": {"type": "integer", "format": "int64"}}}},
+          "modules": {"type": "array", "items": {"type": "object", "required": ["componentId", "typeId", "typeName", "groupName", "name", "sectionId", "powerReq", "drawKind", "priority", "lineLoss", "desiredOnline", "activeDraw"], "properties": {"componentId": {"type": "string"}, "typeId": {"type": "integer", "format": "int64"}, "typeName": {"type": ["string", "null"]}, "groupName": {"type": ["string", "null"]}, "name": {"type": ["string", "null"]}, "sectionId": {"type": ["string", "null"]}, "powerReq": {"type": ["integer", "null"], "format": "int64", "description": "Raw 9-decimal fixed-point power requirement (10^9 = 1 MW)."}, "drawKind": {"type": ["string", "null"]}, "priority": {"type": ["integer", "null"], "format": "int64"}, "lineLoss": {"type": ["integer", "null"], "format": "int64", "description": "Raw 9-decimal fixed-point line loss (10^9 = 1 MW)."}, "desiredOnline": {"type": ["boolean", "null"]}, "activeDraw": {"type": ["integer", "null"], "format": "int64", "description": "Raw 9-decimal fixed-point active draw (10^9 = 1 MW)."}}}},
+          "generators": {"type": "array", "items": {"type": "object", "required": ["componentId", "name", "sectionId", "fuelType", "fuelTypeName", "selectableFuelTypes", "maxOutputMw", "impulseLimit", "volatilityLimit", "online"], "properties": {"componentId": {"type": "string"}, "name": {"type": ["string", "null"]}, "sectionId": {"type": ["string", "null"]}, "fuelType": {"type": "integer", "format": "int64"}, "fuelTypeName": {"type": ["string", "null"]}, "selectableFuelTypes": {"type": "array", "items": {"type": "integer", "format": "int64"}}, "maxOutputMw": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point generator output (10^9 = 1 MW)."}, "impulseLimit": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point value (10^9 = 1)."}, "volatilityLimit": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point value (10^9 = 1)."}, "online": {"type": "boolean"}}}},
+          "fuelBays": {"type": "array", "items": {"type": "object", "required": ["componentId", "name", "sectionId", "online", "capacity", "containmentRating", "fuelType", "fuelTypeName", "fuelQuantity", "fuelUnitVolume", "fuelImpulse", "fuelVolatility", "fuelContainmentBurden", "fuelThermalInefficiency", "stashedFuels"], "properties": {"componentId": {"type": "string"}, "name": {"type": ["string", "null"]}, "sectionId": {"type": ["string", "null"]}, "online": {"type": "boolean"}, "capacity": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point capacity (10^9 = 1 m³)."}, "containmentRating": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point value (10^9 = 1)."}, "fuelType": {"type": ["integer", "null"], "format": "int64"}, "fuelTypeName": {"type": ["string", "null"]}, "fuelQuantity": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point quantity (10^9 = 1 unit)."}, "fuelUnitVolume": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point unit volume (10^9 = 1 m³)."}, "fuelImpulse": {"type": "integer", "format": "int64"}, "fuelVolatility": {"type": "integer", "format": "int64"}, "fuelContainmentBurden": {"type": "integer", "format": "int64"}, "fuelThermalInefficiency": {"type": "integer", "format": "int64"}, "stashedFuels": {"type": "array", "items": {"type": "object", "required": ["fuelType", "fuelTypeName", "quantity", "unitVolume"], "properties": {"fuelType": {"type": ["integer", "null"], "format": "int64"}, "fuelTypeName": {"type": ["string", "null"]}, "quantity": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point quantity (10^9 = 1 unit)."}, "unitVolume": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point unit volume (10^9 = 1 m³)."}}}}}}},
+          "inventories": {"type": "array", "items": {"type": "object", "required": ["componentId", "name", "typeId", "typeName", "sectionId", "capacity", "used", "powerReq", "desiredOnline", "activeDraw", "balances"], "properties": {"componentId": {"type": "string"}, "name": {"type": ["string", "null"]}, "typeId": {"type": "integer", "format": "int64"}, "typeName": {"type": ["string", "null"]}, "sectionId": {"type": ["string", "null"]}, "capacity": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point volume capacity (10^9 = 1 m³)."}, "used": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point volume used (10^9 = 1 m³)."}, "powerReq": {"type": ["integer", "null"], "format": "int64", "description": "Raw 9-decimal fixed-point power requirement (10^9 = 1 MW)."}, "desiredOnline": {"type": ["boolean", "null"]}, "activeDraw": {"type": ["integer", "null"], "format": "int64", "description": "Raw 9-decimal fixed-point active draw (10^9 = 1 MW)."}, "balances": {"type": "array", "items": {"type": "object", "required": ["typeId", "typeName", "variantId", "quantity", "unitVolume", "decimals"], "properties": {"typeId": {"type": "integer", "format": "int64"}, "typeName": {"type": ["string", "null"]}, "variantId": {"type": "string"}, "quantity": {"type": "integer", "format": "int64"}, "unitVolume": {"type": "integer", "format": "int64", "description": "Raw 9-decimal fixed-point unit volume (10^9 = 1 m³)."}, "decimals": {"type": "integer"}}}}}}},
+          "dockings": {"type": "object", "required": ["dockedTo", "dockedEntities"], "properties": {"dockedTo": {"type": "array", "items": {"$ref": "#/components/schemas/AssemblyRef"}}, "dockedEntities": {"type": "array", "items": {"$ref": "#/components/schemas/AssemblyRef"}}}},
+          "killmail": {"oneOf": [{"$ref": "#/components/schemas/AssemblyKillmailRef"}, {"type": "null"}]}
+        }
+      },
+      "AssemblyRef": {
+        "type": "object", "required": ["id", "objectId", "name"],
+        "properties": {"id": {"type": "string"}, "objectId": {"type": "string"}, "name": {"type": ["string", "null"]}}
+      },
+      "AssemblyKillmailRef": {
+        "type": "object", "required": ["id", "killId", "occurredAt", "solarSystemId", "lossType", "killerId", "killerName", "victimId", "victimName"],
+        "properties": {
+          "id": {"type": "string"}, "killId": {"type": "string"}, "occurredAt": {"type": "string", "format": "date-time"},
+          "solarSystemId": {"type": "string"}, "lossType": {"type": "string"},
+          "killerId": {"type": "string"}, "killerName": {"type": ["string", "null"]},
+          "victimId": {"type": "string"}, "victimName": {"type": ["string", "null"]}
+        }
+      },
+      "KillAssembly": {
+        "type": "object", "required": ["id", "objectId", "name", "match"],
+        "properties": {
+          "id": {"type": "string"}, "objectId": {"type": "string"}, "name": {"type": ["string", "null"]},
+          "match": {"type": "string", "enum": ["inferred"]}
         }
       },
       "Tribe": {
@@ -229,7 +319,7 @@
         }
       },
       "Kill": {
-        "type": "object", "required": ["id", "killId", "occurredAt", "solarSystemId", "lossType", "killerId", "victimId", "killerName", "victimName"],
+        "type": "object", "required": ["id", "killId", "occurredAt", "solarSystemId", "lossType", "killerId", "victimId", "killerName", "victimName", "assembly"],
         "properties": {
           "id": {"type": "string", "description": "Sui killmail object ID."},
           "killId": {"type": "string", "description": "Tenant-scoped killmail ID used to deduplicate counts."},
@@ -239,7 +329,8 @@
           "killerId": {"type": "string"},
           "victimId": {"type": "string"},
           "killerName": {"type": ["string", "null"]},
-          "victimName": {"type": ["string", "null"]}
+          "victimName": {"type": ["string", "null"]},
+          "assembly": {"oneOf": [{"$ref": "#/components/schemas/KillAssembly"}, {"type": "null"}]}
         }
       },
       "KillPage": {

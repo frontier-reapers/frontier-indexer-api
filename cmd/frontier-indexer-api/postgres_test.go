@@ -48,6 +48,7 @@ func TestPostgresReadQueries(t *testing.T) {
 	db := setupPostgresFixture(t)
 	t.Run("characters", func(t *testing.T) { assertPostgresCharacters(t, db) })
 	t.Run("assemblies", func(t *testing.T) { assertPostgresAssemblies(t, db) })
+	t.Run("assembly detail", func(t *testing.T) { assertPostgresAssemblyDetail(t, db) })
 	t.Run("kills", func(t *testing.T) { assertPostgresKills(t, db) })
 	t.Run("filtered pages", func(t *testing.T) { assertPostgresFilters(t, db) })
 	t.Run("systems", func(t *testing.T) { assertPostgresSystems(t, db) })
@@ -112,7 +113,7 @@ func assertCharacterEnrichment(t *testing.T, c character) {
 	if c.Name == nil || *c.Name != "Fixture Pilot" {
 		t.Fatalf("unexpected character name: %+v", c)
 	}
-	if c.AssemblyCount != 1 || c.KillCount != 3 || c.EVE == nil || c.EVE.Balance != "2500000" {
+	if c.AssemblyCount != 1 || c.KillCount != 3 || c.LossCount != 0 || c.EVE == nil || c.EVE.Balance != "2500000" {
 		t.Fatalf("unexpected character enrichment: %+v", c)
 	}
 }
@@ -125,6 +126,42 @@ func assertPostgresAssemblies(t *testing.T, db *postgresStore) {
 	if rows[0].OwnerID == nil || *rows[0].OwnerID != "10" || rows[0].Online == nil || !*rows[0].Online {
 		t.Fatalf("unexpected assembly owner/power: %+v", rows[0])
 	}
+	assertAssemblySummaryRow(t, rows[0])
+}
+
+func assertAssemblySummaryRow(t *testing.T, row assembly) {
+	t.Helper()
+	if row.SectionCount != 1 || row.ModuleCount != 1 || row.GeneratorCount != 1 || row.FuelBayCount != 1 || row.InventoryCount != 1 || row.MaxOutputMw != 50 {
+		t.Fatalf("unexpected assembly summary: %+v", row)
+	}
+}
+
+func assertPostgresAssemblyDetail(t *testing.T, db *postgresStore) {
+	assertActiveAssemblyPG(t, db)
+	assertDestroyedAssemblyPG(t, db)
+	if _, err := db.assemblyDetail(t.Context(), "fixture", "999999"); !errors.Is(err, errNotFound) {
+		t.Fatalf("expected errNotFound, got %v", err)
+	}
+}
+
+func assertActiveAssemblyPG(t *testing.T, db *postgresStore) {
+	t.Helper()
+	active, err := db.assemblyDetail(t.Context(), "fixture", "12")
+	if err != nil || active.Status != "active" || active.Summary.ModuleCount != 1 || active.Summary.TotalMaxOutputMw != 50 {
+		t.Fatalf("unexpected active assembly detail: %+v, %v", active, err)
+	}
+	if len(active.Inventories) != 1 || len(active.Inventories[0].Balances) != 1 {
+		t.Fatalf("unexpected active inventories: %+v", active.Inventories)
+	}
+}
+
+func assertDestroyedAssemblyPG(t *testing.T, db *postgresStore) {
+	t.Helper()
+	destroyed, err := db.assemblyDetail(t.Context(), "fixture", "99")
+	if err != nil || destroyed.Status != "destroyed" || destroyed.Killmail == nil || destroyed.Killmail.ID != "end" {
+		t.Fatalf("unexpected destroyed assembly detail: %+v, %v", destroyed, err)
+	}
+	assertName(t, destroyed.Name, "Lost Hull")
 }
 
 func assertPostgresKills(t *testing.T, db *postgresStore) {
@@ -140,6 +177,9 @@ func assertKillEnrichment(t *testing.T, row kill) {
 	t.Helper()
 	if row.KillerName == nil || *row.KillerName != "Fixture Pilot" || row.VictimName != nil {
 		t.Fatal("kill names are not tenant-scoped and optional")
+	}
+	if row.ID == "end" && (row.Assembly == nil || row.Assembly.ID != "99" || row.Assembly.Name == nil || *row.Assembly.Name != "Lost Hull") {
+		t.Fatalf("expected inferred assembly link on kill end: %+v", row.Assembly)
 	}
 }
 
@@ -176,9 +216,37 @@ BEGIN;
 CREATE SCHEMA indexer;
 CREATE TABLE indexer.entities (id varchar(66) PRIMARY KEY, tenant text NOT NULL, item_id varchar(20) NOT NULL, access_cap_id varchar(66));
 CREATE TABLE indexer.character_identities (entity_id varchar(66) UNIQUE NOT NULL, tribe_id varchar(20) NOT NULL, owner_address varchar(66) NOT NULL DEFAULT '');
-CREATE TABLE indexer.entity_metadata (entity_id varchar(66) UNIQUE NOT NULL, name text NOT NULL);
-CREATE TABLE indexer.access_caps (id varchar(66) PRIMARY KEY, owner_address varchar(66) NOT NULL);
-CREATE TABLE indexer.power_grids (entity_id varchar(66) UNIQUE NOT NULL, on_at_last_settled boolean NOT NULL, last_settled_ms bigint NOT NULL);
+CREATE TABLE indexer.entity_metadata (entity_id varchar(66) UNIQUE NOT NULL, name text NOT NULL, description text NOT NULL DEFAULT '', url text NOT NULL DEFAULT '');
+CREATE TABLE indexer.access_caps (id varchar(66) PRIMARY KEY, entity_id varchar(66) NOT NULL DEFAULT '', owner_address varchar(66) NOT NULL);
+CREATE TABLE indexer.entity_dockings (entity_id varchar(66) NOT NULL, docked_entity_id varchar(66) NOT NULL, PRIMARY KEY (entity_id, docked_entity_id));
+CREATE TABLE indexer.power_grids (id varchar(66) PRIMARY KEY, entity_id varchar(66) UNIQUE NOT NULL, on_at_last_settled boolean NOT NULL, last_settled_ms bigint NOT NULL);
+CREATE TABLE indexer.creation_layouts (entity_id varchar(66) UNIQUE NOT NULL, section_ids numeric[] NOT NULL DEFAULT '{}', sections_table_id varchar(66) NOT NULL, module_to_section_table_id varchar(66) NOT NULL);
+CREATE TABLE indexer.creation_layout_sections (table_id varchar(66) NOT NULL, section_id numeric NOT NULL, module_ids numeric[] NOT NULL DEFAULT '{}', PRIMARY KEY (table_id, section_id));
+CREATE TABLE indexer.creation_layout_modules (table_id varchar(66) NOT NULL, module_id numeric NOT NULL, section_id numeric NOT NULL, PRIMARY KEY (table_id, module_id));
+CREATE TABLE indexer.generic_modules (id varchar(66) PRIMARY KEY, entity_id varchar(66) NOT NULL, component_id numeric NOT NULL, name text, type_id bigint NOT NULL);
+CREATE TABLE indexer.power_grid_modules (grid_id varchar(66) NOT NULL, module_id numeric NOT NULL, power_req bigint NOT NULL, draw_kind text NOT NULL, priority bigint NOT NULL, line_loss bigint NOT NULL, desired_online boolean NOT NULL, active_draw_at_last_settled bigint NOT NULL, PRIMARY KEY (grid_id, module_id));
+CREATE TABLE indexer.generators (id varchar(66) PRIMARY KEY, entity_id varchar(66) NOT NULL, component_id numeric NOT NULL, name text);
+CREATE TABLE indexer.power_grid_generators (grid_id varchar(66) NOT NULL, entity_id varchar(66) NOT NULL, generator_id numeric NOT NULL, fuel_type bigint NOT NULL, selectable_fuel_types bigint[] NOT NULL DEFAULT '{}', max_output_mw bigint NOT NULL, impulse_limit bigint NOT NULL, volatility_limit bigint NOT NULL, online boolean NOT NULL, PRIMARY KEY (grid_id, generator_id));
+CREATE TABLE indexer.fuel_bays (id varchar(66) PRIMARY KEY, entity_id varchar(66) NOT NULL, component_id numeric NOT NULL, name text);
+CREATE TABLE indexer.power_grid_fuel_bays (grid_id varchar(66) NOT NULL, entity_id varchar(66) NOT NULL, fuel_bay_id numeric NOT NULL, capacity bigint NOT NULL, containment_rating bigint NOT NULL, online boolean NOT NULL, fuel_type bigint, fuel_quantity bigint NOT NULL, fuel_unit_volume bigint NOT NULL, fuel_impulse bigint NOT NULL, fuel_volatility bigint NOT NULL, fuel_containment_burden bigint NOT NULL, fuel_thermal_inefficiency bigint NOT NULL, PRIMARY KEY (grid_id, fuel_bay_id));
+CREATE TABLE indexer.power_grid_stashed_fuels (grid_id varchar(66) NOT NULL, fuel_bay_id numeric NOT NULL, fuel_type bigint, quantity bigint NOT NULL, unit_volume bigint NOT NULL);
+CREATE TABLE indexer.inventories (id varchar(66) PRIMARY KEY, entity_id varchar(66) NOT NULL, component_id numeric NOT NULL, name text, type_id bigint NOT NULL, capacity bigint NOT NULL, used bigint NOT NULL, balances_table_id varchar(66) NOT NULL);
+CREATE TABLE indexer.inventory_balances (table_id varchar(66) NOT NULL, tenant text NOT NULL, type_id bigint NOT NULL, variant_id numeric NOT NULL, quantity bigint NOT NULL, unit_volume bigint NOT NULL, decimals smallint NOT NULL);
+CREATE TABLE indexer.events_entity_created (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL);
+CREATE TABLE indexer.events_entity_deleted (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, item_id varchar(20) NOT NULL, tenant text NOT NULL);
+CREATE TABLE indexer.events_character_created (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, character_id varchar(66) NOT NULL, item_id varchar(20) NOT NULL, tenant text NOT NULL, tribe_id varchar(20) NOT NULL);
+CREATE TABLE indexer.events_character_updated (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, character_id varchar(66) NOT NULL, tribe_id varchar(20) NOT NULL);
+CREATE TABLE indexer.events_metadata_changed (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, name text NOT NULL, description text NOT NULL DEFAULT '', url text NOT NULL DEFAULT '');
+CREATE TABLE indexer.events_layout_section_added (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, section_id numeric NOT NULL, module_ids numeric[] NOT NULL DEFAULT '{}');
+CREATE TABLE indexer.events_layout_section_removed (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, section_id numeric NOT NULL);
+CREATE TABLE indexer.events_generator_connected (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, generator_id numeric NOT NULL, fuel_type bigint NOT NULL, selectable_fuel_types bigint[] NOT NULL DEFAULT '{}', max_output_mw bigint NOT NULL, impulse_limit bigint NOT NULL, volatility_limit bigint NOT NULL);
+CREATE TABLE indexer.events_generator_disconnected (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, generator_id numeric NOT NULL);
+CREATE TABLE indexer.events_fuel_bay_attached (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, fuel_bay_id numeric NOT NULL, capacity bigint NOT NULL, containment_rating bigint NOT NULL);
+CREATE TABLE indexer.events_fuel_bay_detached (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, fuel_bay_id numeric NOT NULL);
+CREATE TABLE indexer.events_fuel_load_destroyed (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, fuel_bay_id numeric NOT NULL, fuel_type bigint, quantity bigint NOT NULL, impulse bigint NOT NULL, containment_burden bigint NOT NULL, volatility bigint NOT NULL, thermal_inefficiency bigint NOT NULL, unit_volume bigint NOT NULL);
+CREATE TABLE indexer.events_inventory_installed (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, component_id numeric NOT NULL, inventory_type_id bigint NOT NULL, name text, capacity bigint NOT NULL);
+CREATE TABLE indexer.events_inventory_uninstalled (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, component_id numeric NOT NULL);
+CREATE TABLE indexer.events_items_destroyed (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, component_id numeric NOT NULL, type_id bigint NOT NULL, variant_id numeric NOT NULL, quantity bigint NOT NULL, volume bigint NOT NULL);
 CREATE TABLE indexer.eve_currency (id varchar(66) PRIMARY KEY, decimals smallint NOT NULL, symbol text NOT NULL, checkpoint_updated bigint NOT NULL);
 CREATE TABLE indexer.eve_coins (id varchar(66) PRIMARY KEY, balance numeric NOT NULL, owner_address varchar(66) NOT NULL);
 CREATE TABLE indexer.killmails (
@@ -186,11 +254,29 @@ CREATE TABLE indexer.killmails (
     tenant text NOT NULL, solar_system_id varchar(20) NOT NULL, loss_type text NOT NULL,
     killer_id varchar(20) NOT NULL, victim_id varchar(20) NOT NULL, PRIMARY KEY (id, occurred_at)
 );
-INSERT INTO indexer.access_caps VALUES ('cap-d','a');
+INSERT INTO indexer.access_caps VALUES ('cap-d','d','a'), ('cap-del','0xdead','b');
 INSERT INTO indexer.entities VALUES ('a','fixture','10',NULL), ('b','fixture','11',NULL), ('c','other','10',NULL), ('d','fixture','12','cap-d');
 INSERT INTO indexer.character_identities VALUES ('a','1','0x1111'), ('b','2','0x2222'), ('c','3','0x3333');
-INSERT INTO indexer.entity_metadata VALUES ('a','Fixture Pilot'), ('c','Other Tenant Pilot'), ('d','Not a character');
-INSERT INTO indexer.power_grids VALUES ('d', true, 1893456000000);
+INSERT INTO indexer.entity_metadata VALUES ('a','Fixture Pilot','',''), ('c','Other Tenant Pilot','',''), ('d','Not a character','Desc','https://example.invalid');
+INSERT INTO indexer.power_grids VALUES ('grid-d', 'd', true, 1893456000000);
+INSERT INTO indexer.creation_layouts VALUES ('d', '{1}', 'sec-tbl', 'mod-tbl');
+INSERT INTO indexer.creation_layout_sections VALUES ('sec-tbl', 1, '{10,20,30,40}');
+INSERT INTO indexer.creation_layout_modules VALUES ('mod-tbl', 10, 1), ('mod-tbl', 20, 1), ('mod-tbl', 30, 1), ('mod-tbl', 40, 1);
+INSERT INTO indexer.generic_modules VALUES ('gm-1', 'd', 10, NULL, 95325);
+INSERT INTO indexer.power_grid_modules VALUES ('grid-d', 10, 12, 'FIRM', 1, 0, true, 12);
+INSERT INTO indexer.generators VALUES ('gen-1', 'd', 20, NULL);
+INSERT INTO indexer.power_grid_generators VALUES ('grid-d', 'd', 20, 98667, '{98667}', 50, 100, 10, true);
+INSERT INTO indexer.fuel_bays VALUES ('fb-1', 'd', 30, NULL);
+INSERT INTO indexer.power_grid_fuel_bays VALUES ('grid-d', 'd', 30, 1000, 50, true, 98667, 250, 1, 5, 1, 1, 1);
+INSERT INTO indexer.inventories VALUES ('inv-1', 'd', 40, 'Cargo', 98662, 500, 10, 'bal-tbl');
+INSERT INTO indexer.inventory_balances VALUES ('bal-tbl', 'fixture', 96711, 1, 10, 1, 0);
+INSERT INTO indexer.events_entity_created VALUES ('ev-c1', '2030-01-01T00:00:00Z', 'd');
+INSERT INTO indexer.events_entity_deleted VALUES ('ev-d1', '2030-01-02T00:00:02Z', '0xdead', '99', 'fixture');
+INSERT INTO indexer.events_metadata_changed VALUES ('ev-m1', '2030-01-01T23:55:00Z', '0xdead', 'Lost Hull', '', '');
+INSERT INTO indexer.events_layout_section_added VALUES ('ev-ls1', '2030-01-01T23:55:00Z', '0xdead', 1, '{1,2}');
+INSERT INTO indexer.events_generator_connected VALUES ('ev-gc1', '2030-01-01T23:55:00Z', '0xdead', 1, 98667, '{98667}', 40, 100, 10);
+INSERT INTO indexer.events_fuel_bay_attached VALUES ('ev-fb1', '2030-01-01T23:55:00Z', '0xdead', 2, 500, 20);
+INSERT INTO indexer.events_fuel_load_destroyed VALUES ('ev-fl1', '2030-01-02T00:00:02Z', '0xdead', 2, 98667, 100, 5, 1, 1, 1, 1);
 INSERT INTO indexer.eve_currency VALUES ('curr-1', 6, 'EVE', 100);
 INSERT INTO indexer.eve_coins VALUES ('coin-1', 1000000, '0x1111'), ('coin-2', 1500000, '0x1111');
 INSERT INTO indexer.killmails VALUES
