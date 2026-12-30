@@ -19,18 +19,19 @@ func testDataConfig(provider string) config {
 }
 
 type fixtureStore struct {
-	charactersFn      func(string, pageQuery) ([]character, int64, error)
-	characterDetailFn func(string, string) (*characterDetail, error)
-	assembliesFn      func(string, pageQuery) ([]assembly, int64, error)
-	assemblyDetailFn  func(string, string) (*assemblyDetail, error)
-	manifestsFn       func(string, pageQuery) ([]manifest, int64, error)
-	manifestDetailFn  func(string, string) (*manifestDetail, error)
-	tribesFn          func(string, pageQuery) ([]tribe, int64, error)
-	tribeDetailFn     func(string, string) (*tribeDetail, error)
-	overviewFn        func(string, overviewWindow) (*chainOverview, error)
-	searchFn          func(string, string) (*chainSearchResult, error)
-	killsFn           func(string, pageQuery) ([]kill, int64, error)
-	systemsFn         func(string, timeWindow) ([]systemCount, error)
+	charactersFn       func(string, pageQuery) ([]character, int64, error)
+	characterDetailFn  func(string, string) (*characterDetail, error)
+	assembliesFn       func(string, pageQuery) ([]assembly, int64, error)
+	assemblyDetailFn   func(string, string) (*assemblyDetail, error)
+	manifestsFn        func(string, pageQuery) ([]manifest, int64, error)
+	manifestDetailFn   func(string, string) (*manifestDetail, error)
+	tribesFn           func(string, pageQuery) ([]tribe, int64, error)
+	tribeDetailFn      func(string, string) (*tribeDetail, error)
+	overviewFn         func(string, overviewWindow) (*chainOverview, error)
+	searchFn           func(string, string) (*chainSearchResult, error)
+	watchlistSummaryFn func(string, []string) (*watchlistSummaryResponse, error)
+	killsFn            func(string, pageQuery) ([]kill, int64, error)
+	systemsFn          func(string, timeWindow) ([]systemCount, error)
 }
 
 func (s fixtureStore) characters(_ context.Context, tenant string, q pageQuery) ([]character, int64, error) {
@@ -89,6 +90,12 @@ func (s fixtureStore) search(_ context.Context, tenant, query string) (*chainSea
 		return nil, errors.New("unavailable")
 	}
 	return s.searchFn(tenant, query)
+}
+func (s fixtureStore) watchlistSummary(_ context.Context, tenant string, ids []string) (*watchlistSummaryResponse, error) {
+	if s.watchlistSummaryFn == nil {
+		return nil, errors.New("unavailable")
+	}
+	return s.watchlistSummaryFn(tenant, ids)
 }
 func (s fixtureStore) kills(_ context.Context, tenant string, q pageQuery) ([]kill, int64, error) {
 	return s.killsFn(tenant, q)

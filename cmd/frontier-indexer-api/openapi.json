@@ -241,6 +241,25 @@
         }
       }
     },
+    "/indexer/v1/{tenant}/watchlists/summary": {
+      "get": {
+        "operationId": "getWatchlistSummary",
+        "summary": "Batch summary for watched characters",
+        "description": "Returns identity, wallet alt count, latest kill/loss, 7d combat counts, top combat solar system, 30d chain activity heartbeat, peak UTC hours, and online assemblies sorted by lastSettledAt descending with Displacement Shield (99034) and active Anchor (99419/99000) status.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Tenant"},
+          {"name": "ids", "in": "query", "required": true, "description": "Comma-separated character item IDs or 0x object IDs (max 100 unique).", "schema": {"type": "string", "minLength": 1, "maxLength": 4096}}
+        ],
+        "responses": {
+          "200": {"description": "Batch watchlist summaries", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WatchlistSummaryResponse"}}}},
+          "400": {"$ref": "#/components/responses/BadQuery"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/UnknownTenant"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
     "/indexer/v1/{tenant}/kills": {
       "get": {
         "operationId": "listKills",
@@ -961,6 +980,74 @@
               "killCount": {"type": "integer", "format": "int64", "minimum": 1}
             }}
           }
+        }
+      },
+      "WatchlistKillRef": {
+        "type": "object",
+        "required": ["id", "killId", "occurredAt", "solarSystemId", "lossType", "counterpartyId", "counterpartyName", "counterpartyTribeId", "counterpartyTribeName"],
+        "properties": {
+          "id": {"type": "string"},
+          "killId": {"type": "string"},
+          "occurredAt": {"type": "string", "format": "date-time"},
+          "solarSystemId": {"type": "string"},
+          "lossType": {"type": "string"},
+          "counterpartyId": {"type": "string"},
+          "counterpartyName": {"type": ["string", "null"]},
+          "counterpartyTribeId": {"type": ["string", "null"]},
+          "counterpartyTribeName": {"type": ["string", "null"]}
+        }
+      },
+      "WatchlistOnlineAssembly": {
+        "type": "object",
+        "required": ["id", "objectId", "name", "isShip", "anchorFitted", "anchored", "shieldState", "shieldCount", "shieldsUpCount", "policyOpen", "lowestFuelPct", "lastSettledAt"],
+        "properties": {
+          "id": {"type": "string"},
+          "objectId": {"type": "string"},
+          "name": {"type": ["string", "null"]},
+          "isShip": {"type": "boolean"},
+          "anchorFitted": {"type": "boolean"},
+          "anchored": {"type": "boolean"},
+          "shieldState": {"type": "string", "enum": ["up", "down", "starved", "unfitted"]},
+          "shieldCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "shieldsUpCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "policyOpen": {"type": ["boolean", "null"]},
+          "lowestFuelPct": {"type": ["number", "null"]},
+          "lastSettledAt": {"type": ["string", "null"], "format": "date-time"}
+        }
+      },
+      "WatchlistCharacterSummary": {
+        "type": "object",
+        "required": ["id", "objectId", "status", "name", "tribeId", "tribeName", "suiAddress", "walletAltCount", "killCount7d", "lossCount7d", "lastKill", "lastLoss", "topSystemId", "lastChainActivityAt", "lastChainActivityKind", "peakUtcHours", "onlineAssemblyCount", "onlineShipCount", "onlineUnshieldedShipCount", "anchoredOnlineCount", "lowFuelAssemblyCount", "onlineAssemblies"],
+        "properties": {
+          "id": {"type": "string"},
+          "objectId": {"type": "string"},
+          "status": {"type": "string", "enum": ["active", "deleted"]},
+          "name": {"type": ["string", "null"]},
+          "tribeId": {"type": "string"},
+          "tribeName": {"type": ["string", "null"]},
+          "suiAddress": {"type": "string"},
+          "walletAltCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "killCount7d": {"type": "integer", "format": "int64", "minimum": 0},
+          "lossCount7d": {"type": "integer", "format": "int64", "minimum": 0},
+          "lastKill": {"oneOf": [{"$ref": "#/components/schemas/WatchlistKillRef"}, {"type": "null"}]},
+          "lastLoss": {"oneOf": [{"$ref": "#/components/schemas/WatchlistKillRef"}, {"type": "null"}]},
+          "topSystemId": {"type": ["string", "null"]},
+          "lastChainActivityAt": {"type": ["string", "null"], "format": "date-time"},
+          "lastChainActivityKind": {"type": ["string", "null"], "enum": ["combat", "ops", "economy", null]},
+          "peakUtcHours": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 23}},
+          "onlineAssemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "onlineShipCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "onlineUnshieldedShipCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "anchoredOnlineCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "lowFuelAssemblyCount": {"type": "integer", "format": "int64", "minimum": 0},
+          "onlineAssemblies": {"type": "array", "items": {"$ref": "#/components/schemas/WatchlistOnlineAssembly"}}
+        }
+      },
+      "WatchlistSummaryResponse": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/WatchlistCharacterSummary"}}
         }
       }
     }

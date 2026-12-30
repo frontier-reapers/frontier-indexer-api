@@ -11,18 +11,19 @@ import (
 )
 
 const (
-	charactersPath      = "/indexer/v1/{tenant}/characters"
-	characterDetailPath = "/indexer/v1/{tenant}/characters/{id}"
-	assembliesPath      = "/indexer/v1/{tenant}/assemblies"
-	assemblyDetailPath  = "/indexer/v1/{tenant}/assemblies/{id}"
-	manifestsPath       = "/indexer/v1/{tenant}/manifests"
-	manifestDetailPath  = "/indexer/v1/{tenant}/manifests/{id}"
-	tribesPath          = "/indexer/v1/{tenant}/tribes"
-	tribeDetailPath     = "/indexer/v1/{tenant}/tribes/{id}"
-	overviewPath        = "/indexer/v1/{tenant}/overview"
-	searchPath          = "/indexer/v1/{tenant}/search"
-	killsPath           = "/indexer/v1/{tenant}/kills"
-	bySystemPath        = "/indexer/v1/{tenant}/kills/by-solarsystem"
+	charactersPath       = "/indexer/v1/{tenant}/characters"
+	characterDetailPath  = "/indexer/v1/{tenant}/characters/{id}"
+	assembliesPath       = "/indexer/v1/{tenant}/assemblies"
+	assemblyDetailPath   = "/indexer/v1/{tenant}/assemblies/{id}"
+	manifestsPath        = "/indexer/v1/{tenant}/manifests"
+	manifestDetailPath   = "/indexer/v1/{tenant}/manifests/{id}"
+	tribesPath           = "/indexer/v1/{tenant}/tribes"
+	tribeDetailPath      = "/indexer/v1/{tenant}/tribes/{id}"
+	overviewPath         = "/indexer/v1/{tenant}/overview"
+	searchPath           = "/indexer/v1/{tenant}/search"
+	watchlistSummaryPath = "/indexer/v1/{tenant}/watchlists/summary"
+	killsPath            = "/indexer/v1/{tenant}/kills"
+	bySystemPath         = "/indexer/v1/{tenant}/kills/by-solarsystem"
 )
 
 type characterEVE struct {
@@ -89,6 +90,7 @@ type indexerStore interface {
 	tribeDetail(context.Context, string, string) (*tribeDetail, error)
 	overview(context.Context, string, overviewWindow) (*chainOverview, error)
 	search(context.Context, string, string) (*chainSearchResult, error)
+	watchlistSummary(context.Context, string, []string) (*watchlistSummaryResponse, error)
 	kills(context.Context, string, pageQuery) ([]kill, int64, error)
 	killsBySystem(context.Context, string, timeWindow) ([]systemCount, error)
 }
@@ -113,6 +115,7 @@ func registerDataRoutes(mux *http.ServeMux, tenants map[string]struct{}, store i
 	mux.HandleFunc(tribeDetailPath, a.endpoint(a.tribeDetail))
 	mux.HandleFunc(overviewPath, a.endpoint(a.overview))
 	mux.HandleFunc(searchPath, a.endpoint(a.search))
+	mux.HandleFunc(watchlistSummaryPath, a.endpoint(a.watchlistSummary))
 	mux.HandleFunc(killsPath, a.endpoint(a.kills))
 	mux.HandleFunc(bySystemPath, a.endpoint(a.killsBySystem))
 }
