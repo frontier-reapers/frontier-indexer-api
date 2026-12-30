@@ -54,6 +54,7 @@ func TestPostgresReadQueries(t *testing.T) {
 	t.Run("tribes", func(t *testing.T) { assertPostgresTribes(t, db) })
 	t.Run("overview", func(t *testing.T) { assertPostgresOverview(t, db) })
 	t.Run("search", func(t *testing.T) { assertPostgresSearch(t, db) })
+	t.Run("watchlists", func(t *testing.T) { assertPostgresWatchlists(t, db) })
 	t.Run("kills", func(t *testing.T) { assertPostgresKills(t, db) })
 	t.Run("filtered pages", func(t *testing.T) { assertPostgresFilters(t, db) })
 	t.Run("systems", func(t *testing.T) { assertPostgresSystems(t, db) })
@@ -449,6 +450,33 @@ func assertPostgresKillLossTypeFilter(t *testing.T, db *postgresStore) {
 	}
 }
 
+func assertPostgresWatchlists(t *testing.T, db *postgresStore) {
+	res, err := db.watchlistSummary(t.Context(), "fixture", []string{"10", "11", "999"})
+	if err != nil {
+		t.Fatalf("watchlistSummary failed: %v", err)
+	}
+	if len(res.Items) != 2 || res.Items[0].ID != "10" || res.Items[1].ID != "11" {
+		t.Fatalf("unexpected watchlist items: %+v", res.Items)
+	}
+	assertPostgresWatchlistChar10(t, res.Items[0])
+	if res.Items[1].LastLoss == nil || res.Items[1].LastLoss.KillID != "3" {
+		t.Fatalf("expected last loss kill 3 for char 11: %+v", res.Items[1])
+	}
+}
+
+func assertPostgresWatchlistChar10(t *testing.T, p10 watchlistCharacterSummary) {
+	t.Helper()
+	if p10.WalletAltCount != 1 {
+		t.Fatalf("expected 1 wallet alt for char 10, got %d", p10.WalletAltCount)
+	}
+	if p10.OnlineAssemblyCount != 1 || p10.LastKill == nil || p10.LastKill.KillID != "3" {
+		t.Fatalf("unexpected assembly/kill summary for char 10: %+v", p10)
+	}
+	if p10.OnlineAssemblies[0].ShieldState != shieldStateUnfitted {
+		t.Fatalf("expected unfitted shield state on fixture assembly, got %+v", p10.OnlineAssemblies[0])
+	}
+}
+
 func assertPostgresSystems(t *testing.T, db *postgresStore) {
 	from := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	rows, err := db.killsBySystem(t.Context(), "fixture", timeWindow{from, from.AddDate(0, 0, 1)})
@@ -483,6 +511,7 @@ CREATE TABLE indexer.events_entity_deleted (event_id varchar(66) NOT NULL, occur
 CREATE TABLE indexer.events_entity_docked (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, target_id varchar(66) NOT NULL, chaser_id varchar(66) NOT NULL);
 CREATE TABLE indexer.events_entity_undocked (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, target_id varchar(66) NOT NULL, chaser_id varchar(66) NOT NULL);
 CREATE TABLE indexer.events_power_toggled (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, is_on boolean NOT NULL);
+CREATE TABLE indexer.events_module_desired_state_changed (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, module_id numeric NOT NULL, online boolean NOT NULL);
 CREATE TABLE indexer.address_aliases (address varchar(66) NOT NULL, alias varchar(128) NOT NULL, PRIMARY KEY (address, alias));
 CREATE TABLE indexer.events_fuel_siphoned (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, tenant text NOT NULL DEFAULT 'fixture', entity_id varchar(66) NOT NULL, fuel_bay_id numeric NOT NULL DEFAULT 30, fuel_type bigint NOT NULL DEFAULT 98667, quantity bigint NOT NULL DEFAULT 50, unit_volume bigint NOT NULL DEFAULT 1);
 CREATE TABLE indexer.events_access_open_changed (event_id varchar(66) NOT NULL, occurred_at timestamptz NOT NULL, entity_id varchar(66) NOT NULL, open boolean NOT NULL);
