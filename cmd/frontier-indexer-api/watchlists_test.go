@@ -149,13 +149,14 @@ func TestWatchlistApplyHelpers(t *testing.T) {
 	})
 	now := time.Date(2030, 1, 2, 14, 0, 0, 0, time.UTC)
 	lk := buildWatchlistLookup(items)
-	applyWatchlistLastActivity(lk.byItemID, []watchlistActivityRow{
-		{WatchedID: "10", Kind: "ops", LastAt: now.Add(-time.Hour)},
-		{WatchedID: "10", Kind: "combat", LastAt: now},
+	applyWatchlistActivity(lk.byItemID, []watchlistActivityBucketRow{
+		{WatchedID: "99", Kind: "ops", Hour: 1, Count: 50, LastAt: now.Add(time.Hour)},
+		{WatchedID: "10", Kind: "ops", Hour: -1, Count: 5, LastAt: now.Add(-2 * time.Hour)},
+		{WatchedID: "10", Kind: "ops", Hour: 14, Count: 4, LastAt: now.Add(-time.Hour)},
+		{WatchedID: "10", Kind: "combat", Hour: 14, Count: 5, LastAt: now},
+		{WatchedID: "10", Kind: "ops", Hour: 15, Count: 7, LastAt: now.Add(-30 * time.Minute)},
 	})
-	if lk.byItemID["10"].LastChainActivityKind == nil || *lk.byItemID["10"].LastChainActivityKind != "combat" {
-		t.Fatalf("unexpected last activity: %+v", lk.byItemID["10"])
-	}
+	assertWatchlistActivityResult(t, lk.byItemID["10"], now)
 	applyWatchlistLatestKills(lk.byItemID, []watchlistKillAggRow{
 		{WatchedID: "10", Kind: "kill", ID: "k1", KillID: "1", OccurredAt: now, SolarSystemID: "300001", LossType: "SHIP", CounterpartyID: "11"},
 		{WatchedID: "10", Kind: "loss", ID: "k2", KillID: "2", OccurredAt: now, SolarSystemID: "300002", LossType: "SHIP", CounterpartyID: "11"},
@@ -163,13 +164,18 @@ func TestWatchlistApplyHelpers(t *testing.T) {
 	if lk.byItemID["10"].LastKill == nil || lk.byItemID["10"].LastLoss == nil {
 		t.Fatalf("expected last kill and loss: %+v", lk.byItemID["10"])
 	}
-	applyWatchlistHours(lk.byItemID, []watchlistHourRow{
-		{WatchedID: "10", Hour: -1, Count: 5},
-		{WatchedID: "10", Hour: 14, Count: 3},
-		{WatchedID: "10", Hour: 15, Count: 7},
-	})
-	if len(lk.byItemID["10"].PeakUtcHours) != 2 || lk.byItemID["10"].PeakUtcHours[0] != 15 {
-		t.Fatalf("unexpected peak hours: %v", lk.byItemID["10"].PeakUtcHours)
+}
+
+func assertWatchlistActivityResult(t *testing.T, item *watchlistCharacterSummary, wantAt time.Time) {
+	t.Helper()
+	if item.LastChainActivityKind == nil || *item.LastChainActivityKind != "combat" {
+		t.Fatalf("unexpected last activity kind: %+v", item)
+	}
+	if item.LastChainActivityAt == nil || !item.LastChainActivityAt.Equal(wantAt) {
+		t.Fatalf("unexpected last activity time: %+v", item)
+	}
+	if len(item.PeakUtcHours) != 2 || item.PeakUtcHours[0] != 14 || item.PeakUtcHours[1] != 15 {
+		t.Fatalf("unexpected peak hours: %v", item.PeakUtcHours)
 	}
 }
 

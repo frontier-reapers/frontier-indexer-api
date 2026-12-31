@@ -53,16 +53,12 @@ type watchlistKillCountRow struct {
 	TopSystemID *string
 }
 
-type watchlistActivityRow struct {
+type watchlistActivityBucketRow struct {
 	WatchedID string
 	Kind      string
-	LastAt    time.Time
-}
-
-type watchlistHourRow struct {
-	WatchedID string
 	Hour      int
 	Count     int64
+	LastAt    time.Time
 }
 
 type watchlistAltCountRow struct {
@@ -71,7 +67,7 @@ type watchlistAltCountRow struct {
 }
 
 func (db *postgresStore) watchlistSummary(ctx context.Context, tenant string, ids []string) (*watchlistSummaryResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	out := &watchlistSummaryResponse{Items: []watchlistCharacterSummary{}}
 	err := pgx.BeginTxFunc(ctx, db.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -325,52 +321,50 @@ func fillWatchlistActivity(ctx context.Context, tx pgx.Tx, tenant string, lk wat
 	if wallets == nil {
 		wallets = []string{}
 	}
-	lastRows, err := queryTxRows[watchlistActivityRow](ctx, tx, watchlistLastActivitySQL, tenant, lk.itemIDs, lk.objectIDs, wallets)
+	rows, err := queryTxRows[watchlistActivityBucketRow](ctx, tx, watchlistActivitySQL, tenant, lk.itemIDs, lk.objectIDs, wallets)
 	if err != nil {
 		return err
 	}
-	applyWatchlistLastActivity(lk.byItemID, lastRows)
-	hourRows, err := queryTxRows[watchlistHourRow](ctx, tx, watchlistActivityHoursSQL, tenant, lk.itemIDs, lk.objectIDs, wallets)
-	if err != nil {
-		return err
-	}
-	applyWatchlistHours(lk.byItemID, hourRows)
+	applyWatchlistActivity(lk.byItemID, rows)
 	return nil
 }
 
-func applyWatchlistLastActivity(byItem map[string]*watchlistCharacterSummary, rows []watchlistActivityRow) {
+func applyWatchlistActivity(byItem map[string]*watchlistCharacterSummary, rows []watchlistActivityBucketRow) {
+	buckets := make(map[string]*[24]int64, len(byItem))
 	for _, r := range rows {
 		item, ok := byItem[r.WatchedID]
 		if !ok {
 			continue
 		}
-		utc := r.LastAt.UTC()
-		if item.LastChainActivityAt == nil || utc.After(*item.LastChainActivityAt) {
-			kind := r.Kind
-			item.LastChainActivityAt = &utc
-			item.LastChainActivityKind = &kind
-		}
-	}
-}
-
-func applyWatchlistHours(byItem map[string]*watchlistCharacterSummary, rows []watchlistHourRow) {
-	buckets := make(map[string]*[24]int64, len(byItem))
-	for _, r := range rows {
-		if r.Hour < 0 || r.Hour > 23 {
-			continue
-		}
-		b, ok := buckets[r.WatchedID]
-		if !ok {
-			b = &[24]int64{}
-			buckets[r.WatchedID] = b
-		}
-		b[r.Hour] += r.Count
+		updateWatchlistLastActivity(item, r.Kind, r.LastAt)
+		addWatchlistHourCount(buckets, r.WatchedID, r.Hour, r.Count)
 	}
 	for id, b := range buckets {
 		if item, ok := byItem[id]; ok {
 			item.PeakUtcHours = topPeakUTCHours(*b)
 		}
 	}
+}
+
+func updateWatchlistLastActivity(item *watchlistCharacterSummary, kind string, lastAt time.Time) {
+	utc := lastAt.UTC()
+	if item.LastChainActivityAt == nil || utc.After(*item.LastChainActivityAt) {
+		k := kind
+		item.LastChainActivityAt = &utc
+		item.LastChainActivityKind = &k
+	}
+}
+
+func addWatchlistHourCount(buckets map[string]*[24]int64, watchedID string, hour int, count int64) {
+	if hour < 0 || hour > 23 || count <= 0 {
+		return
+	}
+	b, ok := buckets[watchedID]
+	if !ok {
+		b = &[24]int64{}
+		buckets[watchedID] = b
+	}
+	b[hour] += count
 }
 
 const watchlistActiveCharsSQL = `
@@ -508,13 +502,13 @@ LEFT JOIN indexer.entities AS e ON e.tenant = $1 AND e.item_id = r.opp_id
 LEFT JOIN indexer.character_identities AS ci ON ci.entity_id = e.id
 LEFT JOIN indexer.entity_metadata AS em ON em.entity_id = e.id`
 
-const watchlistActivityEventsCTE = `
-WITH watched AS (
+const watchlistActivitySQL = `
+WITH watched AS MATERIALIZED (
     SELECT e.item_id AS watched_id, e.id AS object_id, c.owner_address AS wallet
     FROM indexer.character_identities AS c
     JOIN indexer.entities AS e ON e.id = c.entity_id
     WHERE e.tenant = $1 AND e.id = ANY($3::varchar[])
-), owned AS (
+), owned AS MATERIALIZED (
     SELECT w.watched_id, ae.id AS entity_id
     FROM watched AS w
     JOIN indexer.access_caps AS ac ON ac.owner_address = w.object_id
@@ -522,7 +516,7 @@ WITH watched AS (
     LEFT JOIN indexer.character_identities AS aci ON aci.entity_id = ae.id
     WHERE aci.entity_id IS NULL
 ), ops AS (
-    SELECT o.watched_id, ev.occurred_at
+    SELECT o.watched_id, 'ops'::text AS kind, ev.occurred_at
     FROM (
         SELECT entity_id, occurred_at FROM indexer.events_power_toggled WHERE occurred_at >= now() - INTERVAL '30 days'
         UNION ALL SELECT entity_id, occurred_at FROM indexer.events_fuel_added WHERE occurred_at >= now() - INTERVAL '30 days'
@@ -534,18 +528,17 @@ WITH watched AS (
         UNION ALL SELECT entity_id, occurred_at FROM indexer.events_items_withdrawn WHERE occurred_at >= now() - INTERVAL '30 days'
         UNION ALL SELECT target_id AS entity_id, occurred_at FROM indexer.events_entity_docked WHERE occurred_at >= now() - INTERVAL '30 days'
         UNION ALL SELECT target_id AS entity_id, occurred_at FROM indexer.events_entity_undocked WHERE occurred_at >= now() - INTERVAL '30 days'
-        UNION ALL SELECT entity_id, occurred_at FROM indexer.events_module_desired_state_changed WHERE occurred_at >= now() - INTERVAL '30 days'
         UNION ALL SELECT entity_id, occurred_at FROM indexer.events_access_manifest_attached WHERE occurred_at >= now() - INTERVAL '30 days'
         UNION ALL SELECT entity_id, occurred_at FROM indexer.events_access_manifest_detached WHERE occurred_at >= now() - INTERVAL '30 days'
     ) AS ev
     JOIN owned AS o ON o.entity_id = ev.entity_id
 ), econ AS (
-    SELECT w.watched_id, f.occurred_at
+    SELECT w.watched_id, 'economy'::text AS kind, f.occurred_at
     FROM indexer.eve_coin_flows AS f
     JOIN watched AS w ON w.wallet = f.sender
     WHERE w.wallet <> '' AND f.sender = ANY($4::varchar[]) AND f.occurred_at >= now() - INTERVAL '30 days'
 ), combat AS (
-    SELECT k.watched_id, k.occurred_at
+    SELECT k.watched_id, 'combat'::text AS kind, k.occurred_at
     FROM (
         SELECT killer_id AS watched_id, occurred_at FROM indexer.killmails
         WHERE tenant = $1 AND killer_id = ANY($2::varchar[]) AND occurred_at >= now() - INTERVAL '30 days'
@@ -553,20 +546,15 @@ WITH watched AS (
         SELECT victim_id AS watched_id, occurred_at FROM indexer.killmails
         WHERE tenant = $1 AND victim_id = ANY($2::varchar[]) AND occurred_at >= now() - INTERVAL '30 days'
     ) AS k
-)`
-
-const watchlistLastActivitySQL = watchlistActivityEventsCTE + `
-SELECT watched_id, 'ops'::text AS kind, max(occurred_at) AS last_at FROM ops GROUP BY watched_id
-UNION ALL
-SELECT watched_id, 'economy'::text AS kind, max(occurred_at) AS last_at FROM econ GROUP BY watched_id
-UNION ALL
-SELECT watched_id, 'combat'::text AS kind, max(occurred_at) AS last_at FROM combat GROUP BY watched_id`
-
-const watchlistActivityHoursSQL = watchlistActivityEventsCTE + `, all_ev AS (
-    SELECT watched_id, occurred_at FROM ops
-    UNION ALL SELECT watched_id, occurred_at FROM econ
-    UNION ALL SELECT watched_id, occurred_at FROM combat
+), all_ev AS (
+    SELECT watched_id, kind, occurred_at FROM ops
+    UNION ALL SELECT watched_id, kind, occurred_at FROM econ
+    UNION ALL SELECT watched_id, kind, occurred_at FROM combat
 )
-SELECT watched_id, EXTRACT(HOUR FROM occurred_at AT TIME ZONE 'UTC')::int AS hr, count(*)::bigint
+SELECT watched_id,
+       kind,
+       EXTRACT(HOUR FROM occurred_at AT TIME ZONE 'UTC')::int AS hr,
+       count(*)::bigint AS cnt,
+       max(occurred_at) AS last_at
 FROM all_ev
-GROUP BY 1, 2`
+GROUP BY 1, 2, 3`
